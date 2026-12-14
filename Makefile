@@ -2,7 +2,7 @@
 .DEFAULT_GOAL := help
 BACKEND := cd backend &&
 
-.PHONY: help install lint format typecheck test check run up down logs build clean
+.PHONY: help install lint format typecheck test check run migrate revision up down logs build clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
@@ -18,15 +18,23 @@ format: ## Auto-fix lint issues and format code
 	$(BACKEND) uv run ruff check --fix . && uv run ruff format .
 
 typecheck: ## Run mypy
-	$(BACKEND) uv run mypy app tests
+	$(BACKEND) uv run mypy app tests alembic
 
-test: ## Run the test suite
+test: ## Run the test suite (needs Postgres: `make up` first)
 	$(BACKEND) uv run pytest
 
 check: lint typecheck test ## Run everything CI runs
 
 run: ## Run the API locally with auto-reload (no Docker)
 	$(BACKEND) uv run uvicorn app.main:app --reload
+
+# ---- Database migrations (against Postgres on localhost) ----
+migrate: ## Apply all pending migrations
+	$(BACKEND) uv run alembic upgrade head
+
+revision: ## Autogenerate a migration from model changes: make revision m="add foo"
+	@test -n "$(m)" || (echo 'usage: make revision m="describe the change"' && exit 1)
+	$(BACKEND) uv run alembic revision --autogenerate -m "$(m)"
 
 # ---- Docker ----
 up: ## Build and start the full stack (api + postgres) in the background

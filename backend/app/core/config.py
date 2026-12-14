@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     api_prefix: str = "/api/v1"
 
+    # SQLAlchemy URL. "+asyncpg" picks the async driver. The default matches docker-compose
+    # (Postgres published on localhost); in AWS it comes from Secrets Manager.
+    database_url: str = "postgresql+asyncpg://journaly:journaly@localhost:5432/journaly"
+    database_pool_size: int = 5
+
     @property
     def is_production(self) -> bool:
         return self.environment == Environment.PROD

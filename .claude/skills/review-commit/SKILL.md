@@ -1,6 +1,7 @@
 ---
 name: review-commit
-description: Review staged changes before a git commit. Runs lint, typecheck and tests, then has the backend-reviewer subagent check Python/FastAPI best practice, tooling and system design. On a pass it records the approval so the commit gate lets `git commit` through. Use when the user asks to review before committing, or when the commit gate hook blocks a commit.
+description: AI review of staged changes before a git commit. Runs lint, typecheck and tests, then has the backend-reviewer subagent check Python/FastAPI best practice, tooling and system design. On a pass it records the approval for the (opt-in) commit gate.
+disable-model-invocation: true
 ---
 
 # Review staged changes before committing
@@ -11,9 +12,13 @@ Run these steps in order from the repository root.
 
 Run `git diff --staged --stat`. If it prints nothing, tell the user nothing is staged and stop.
 
+Then run `git write-tree` and note the ID it prints: the **reviewed tree**. It identifies exactly
+what is staged right now, binary files included. The approval in step 5 is only valid for this tree.
+
 ## 2. Deterministic checks
 
-Run `make lint typecheck test`.
+Run `make lint typecheck test`. If anything under `.claude/hooks/` is staged, also run the gate's
+tests: `python3 -m unittest discover -s .claude/hooks -p 'test_*.py'`.
 
 If it fails: show the relevant failing output, say **VERDICT: BLOCK (checks failed)**, offer to
 fix the failures, and stop. Don't launch the reviewer; there's no point reviewing code that
@@ -34,19 +39,22 @@ reference, then state the verdict.
 
 ## 5. Record the result
 
-- **VERDICT: PASS** — record the approval for exactly this staged content:
+- **VERDICT: PASS** — record the approval for the reviewed tree from step 1, but only if the
+  staged content hasn't changed since then (replace `<TREE>` with that ID):
 
   ```bash
-  git diff --staged | shasum -a 256 | cut -d' ' -f1 > "$(git rev-parse --git-dir)/claude-review-ok"
+  [ "$(git write-tree)" = "<TREE>" ] && echo "<TREE>" > "$(git rev-parse --git-dir)/claude-review-ok"
   ```
 
-  Tell the user the commit gate is now open for this staged set. Any change to what's staged
-  invalidates it.
+  If the IDs differ, something was re-staged during the review. Don't write the marker; run this
+  skill again from step 1. Otherwise, tell the user the commit gate is open for this staged set.
+  Any change to what's staged invalidates it, and the gate clears the approval after each commit.
 - **VERDICT: BLOCK** — don't write the marker. Offer to fix the MUST-FIX items. After fixing and
   re-staging, run this skill again from step 1.
 
 ## 6. Don't commit
 
 This skill never commits. Committing is up to the user, or to whatever task asked for the review.
-Stage files and commit in **separate** commands (no `git add ... && git commit`, no `git commit -a`)
-so the gate sees the same staged content that was reviewed.
+Stage files and commit in **separate** commands. The gate rejects commits that are combined with
+staging commands (`add`, `rm`, `mv`, `restore`, ...) or that commit anything besides the index
+(`-a`, `-i`, `-o`, path arguments), because those wouldn't match what was reviewed.

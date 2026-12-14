@@ -23,7 +23,7 @@ repos:
         pass_filenames: false
       - id: mypy
         name: mypy
-        entry: bash -c 'cd backend && uv run mypy app tests'
+        entry: bash -c 'cd backend && uv run mypy app tests alembic'
         language: system
         types: [python]
         pass_filenames: false
