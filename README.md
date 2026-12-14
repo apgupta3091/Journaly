@@ -1,5 +1,7 @@
 # Journaly
 
+[![CI](https://github.com/apgupta3091/Journaly/actions/workflows/ci.yml/badge.svg)](https://github.com/apgupta3091/Journaly/actions/workflows/ci.yml)
+
 A voice journal: talk for 5–10 minutes a day, get AI-written weekly, monthly, and yearly recaps.
 
 ## Local development
@@ -21,6 +23,23 @@ make down      # stop the stack
 2. `make revision m="describe the change"` autogenerates a migration in `backend/alembic/versions/`.
 3. Read the generated file. Autogenerate is a draft, not gospel.
 4. `make migrate` applies it. `tests/test_migrations.py` fails if models and migrations disagree.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`. It has four
+parallel jobs:
+
+| Job | What it runs |
+| --- | --- |
+| Lint | `make lint` (ruff), plus the commit-gate hook tests in `.claude/hooks/` |
+| Typecheck | `make typecheck` (mypy, strict) |
+| Test | `make test` against a Postgres 17 service container |
+| Docker build | builds the `runtime` image (no push) to catch a broken `Dockerfile` |
+
+Dependencies are installed with `uv sync --locked`. If `uv.lock` is out of date with
+`pyproject.toml`, CI fails instead of silently resolving new versions; fix it with `uv lock`.
+Actions are pinned to commit SHAs. When you bump one, update the SHA and the version comment
+together. To mirror CI locally, run `make up` and then `make check`.
 
 ## AI code review (Claude Code)
 
