@@ -1,6 +1,6 @@
 ---
 name: commit
-description: Stage changes, run the review-commit review, and create a git commit with a well-written message. Optional argument is a hint for the commit message.
+description: Stage changes, run lint/typecheck/tests, and create a git commit with a well-written message. Optional argument is a hint for the commit message; include the word "review" to also run the AI review.
 disable-model-invocation: true
 argument-hint: "[message hint]"
 ---
@@ -26,16 +26,19 @@ Run `git status --short`, `git branch --show-current` and `git log --oneline -5`
   (`git add path1 path2 ...`, never `git add -A` / `git add .`).
 - Never stage `.env` (any `.env.*` except `.env.example`), keys, credentials, `*.tfstate`, or
   large binaries. If one shows up, leave it out and warn the user.
-- Stage in its **own** Bash command. The commit gate rejects `git add ... && git commit` and
-  `git commit -a`.
+- Stage in its **own** Bash command. The commit gate rejects commits combined with staging
+  commands, and commits that use `-a`, `-i`, `-o` or path arguments.
 
-## 3. Review
+## 3. Checks
 
-Run the `review-commit` skill on the staged changes.
+Run `make lint typecheck test`. If anything under `.claude/hooks/` is staged, also run
+`python3 -m unittest discover -s .claude/hooks -p 'test_*.py'`. If a check fails, show the
+output and stop. Don't commit. Offer to fix it. (`make test` needs Postgres: `make up`.)
 
-- **VERDICT: BLOCK** — show the findings and stop. Don't commit. Offer to fix the MUST-FIX
-  items; after fixing, the user can run `/commit` again.
-- **VERDICT: PASS** — continue. Briefly mention any SHOULD-FIX items.
+**AI review is opt-in.** Run it only if the user asked for one (e.g. `/commit review`, or
+saying so in the conversation). In that case, follow `.claude/skills/review-commit/SKILL.md`
+from step 1. On **VERDICT: BLOCK**, show the findings and stop. On **PASS**, continue and
+briefly mention any SHOULD-FIX items. Never launch the `backend-reviewer` agent otherwise.
 
 ## 4. Write the message
 
@@ -46,8 +49,6 @@ Base it on `git diff --staged` and the style in `git log`, plus the user's hint 
 - Body (only when useful): blank line, then *why* the change was made and anything a reviewer
   should know, wrapped at 72 columns.
 - End with the commit attribution trailer Claude Code is configured to add, if there is one.
-- The commit gate scans the command text, so don't put `git add`, `git commit` or a standalone
-  `-a` inside the message.
 
 ## 5. Commit
 
@@ -62,8 +63,10 @@ EOF
 ```
 
 - If git's pre-commit hooks (ruff, mypy) fail or modify files: show the output, fix the issue,
-  re-stage in a separate command, and go back to step 3, since the staged content changed.
+  re-stage in a separate command, and go back to step 3.
 - Never use `--no-verify` or `--amend` unless the user explicitly asks.
+- If the commit gate is on (`JOURNALY_REQUIRE_REVIEW=1`) and blocks the commit, tell the user
+  to run `/review-commit`. Don't try to work around it.
 
 ## 6. Report
 

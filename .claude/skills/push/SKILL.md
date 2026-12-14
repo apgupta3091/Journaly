@@ -1,6 +1,6 @@
 ---
 name: push
-description: Commit any outstanding changes (with review), then push the current branch to origin and point to its pull request.
+description: Commit any outstanding changes (after checks), then push the current branch to origin and point to its pull request.
 disable-model-invocation: true
 argument-hint: "[message hint]"
 ---
@@ -21,8 +21,9 @@ Run `git branch --show-current` and `git status --short`.
 ## 2. Commit outstanding work
 
 If there are staged, unstaged or untracked changes, follow the `commit` skill's steps
-(`.claude/skills/commit/SKILL.md`: stage, review, write message, commit) using the hint above.
-If the review returns **VERDICT: BLOCK**, stop. Nothing gets pushed.
+(`.claude/skills/commit/SKILL.md`: stage, checks, write message, commit) using the hint above.
+The AI review runs only if the user asked for it. If checks fail or a review returns
+**VERDICT: BLOCK**, stop. Nothing gets pushed.
 
 If after that there is still nothing new to push (`git status -sb` shows the branch isn't
 ahead of its upstream and an upstream exists), say so and stop.

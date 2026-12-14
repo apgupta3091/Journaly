@@ -1,6 +1,6 @@
 ---
 name: backend-reviewer
-description: Reviews staged Python/FastAPI changes in Journaly for Python and FastAPI best practice, tooling hygiene, and system design. Use before committing (the review-commit skill launches it). Read-only; returns findings plus a final VERDICT line.
+description: Reviews staged Python/FastAPI changes in Journaly for Python and FastAPI best practice, tooling hygiene, and system design. Read-only; returns findings plus a final VERDICT line. Opt-in only. Do NOT use proactively; run it only when the user explicitly asks for an AI review (e.g. via /review-commit).
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---
