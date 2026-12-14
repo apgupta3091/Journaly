@@ -52,9 +52,20 @@ def alembic_config(database_url: str) -> Config:
     return config
 
 
-async def _reset_test_database(database_url: str) -> None:
+def with_database_name(database_url: str, name: str) -> str:
+    """Same server and credentials, different database."""
+    return make_url(database_url).set(database=name).render_as_string(hide_password=False)
+
+
+async def reset_test_database(database_url: str) -> None:
     """Create the test database if needed, then wipe it to an empty schema."""
     url = make_url(database_url)
+    # This DROPs everything in the database, so refuse anything not obviously a test DB.
+    if not (url.database or "").endswith("_test"):
+        raise RuntimeError(
+            f"Refusing to reset database {url.database!r}: test database names must end in"
+            " '_test'. Check JOURNALY_TEST_DATABASE_URL."
+        )
     connect_args = {
         "user": url.username,
         "password": url.password,
@@ -88,7 +99,7 @@ def migrated_database() -> str:
     Using migrations (instead of Base.metadata.create_all) means every test run also proves
     the migrations work.
     """
-    asyncio.run(_reset_test_database(TEST_DATABASE_URL))
+    asyncio.run(reset_test_database(TEST_DATABASE_URL))
     command.upgrade(alembic_config(TEST_DATABASE_URL), "head")
     return TEST_DATABASE_URL
 

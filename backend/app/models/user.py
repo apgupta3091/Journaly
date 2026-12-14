@@ -23,5 +23,10 @@ class User(TimestampMixin, Base):
     timezone: Mapped[str] = mapped_column(String(64), default="UTC", server_default="UTC")
 
     entries: Mapped[list["Entry"]] = relationship(
-        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,  # let Postgres ON DELETE CASCADE remove entries
+        # Async sessions can't lazy-load on attribute access. "raise" turns a forgotten
+        # selectinload() into a clear error instead of a confusing MissingGreenlet crash.
+        lazy="raise",
     )
