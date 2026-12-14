@@ -1,0 +1,111 @@
+# Continuous integration: every push to main and every pull request must pass lint,
+# typecheck, tests (against a real Postgres), and a Docker image build.
+#
+# The Python jobs call the same `make` targets you run locally, so "green locally" and
+# "green in CI" mean the same thing.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege: the GITHUB_TOKEN can only read the repo. Jobs that need more (e.g. the
+# deploy pipeline in PR 10) will ask for it explicitly.
+permissions:
+  contents: read
+
+# A new push to the same PR/branch cancels the run that's still going for the old commit.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Third-party actions are pinned to a full commit SHA, not a tag. Tags can be moved to
+# point at different code; a SHA can't. The comment records which release it is.
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15" # keep in sync with the uv image in backend/Dockerfile
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      # --locked fails if uv.lock is out of date with pyproject.toml, instead of silently
+      # resolving new versions in CI.
+      - run: uv sync --locked
+        working-directory: backend
+      - run: make lint
+      - name: Test the Claude Code commit-gate hook
+        run: python3 -m unittest discover -s .claude/hooks -p 'test_*.py'
+
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --locked
+        working-directory: backend
+      - run: make typecheck
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # A "service container": GitHub starts this Postgres next to the job and waits for its
+    # health check before running any steps. Same image as docker-compose.yml.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: journaly
+          POSTGRES_PASSWORD: journaly # throwaway CI-only database
+          POSTGRES_DB: journaly
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U journaly -d journaly"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # The test fixtures create this database and run the Alembic migrations into it.
+      JOURNALY_TEST_DATABASE_URL: postgresql+asyncpg://journaly:journaly@localhost:5432/journaly_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --locked
+        working-directory: backend
+      - run: make test
+
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Build only (push: false) to catch a broken Dockerfile before it reaches the deploy
+      # pipeline. The GitHub Actions cache ("gha") reuses layers between runs.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          target: runtime
+          push: false
+          tags: journaly-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
