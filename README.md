@@ -9,10 +9,18 @@ Requirements: [uv](https://docs.astral.sh/uv/) and Docker (e.g. OrbStack or Dock
 ```bash
 make help      # list commands
 make install   # install backend dependencies
-make check     # lint + typecheck + tests (what CI runs)
 make up        # start api + postgres in Docker -> http://localhost:8000/docs
+make migrate   # apply database migrations
+make check     # lint + typecheck + tests (tests need Postgres running)
 make down      # stop the stack
 ```
+
+### Changing the database schema
+
+1. Edit or add a model in `backend/app/models/` (and import it in `app/models/__init__.py`).
+2. `make revision m="describe the change"` autogenerates a migration in `backend/alembic/versions/`.
+3. Read the generated file. Autogenerate is a draft, not gospel.
+4. `make migrate` applies it. `tests/test_migrations.py` fails if models and migrations disagree.
 
 ## AI code review (Claude Code)
 

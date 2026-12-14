@@ -9,13 +9,16 @@ services:
     environment:
       JOURNALY_ENVIRONMENT: local
       JOURNALY_LOG_LEVEL: DEBUG
+      # Inside the compose network, Postgres is reachable at the service name "db".
+      JOURNALY_DATABASE_URL: postgresql+asyncpg://journaly:journaly@db:5432/journaly
+    depends_on:
+      db:
+        condition: service_healthy
     # Mount the source code and enable --reload so edits apply without rebuilding the image.
     volumes:
       - ./backend/app:/app/app
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 
-  # The API doesn't use Postgres yet; PR 3 connects it. It's in the stack now so the
-  # database is ready to go.
   db:
     image: postgres:17-alpine
     environment:

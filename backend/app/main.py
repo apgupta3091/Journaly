@@ -4,20 +4,34 @@ Run locally with:  uv run uvicorn app.main:app --reload
 """
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from app.api.router import api_router
 from app.api.routes import health
 from app.core.config import Settings, get_settings
+from app.db.session import create_engine, create_sessionmaker
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     logging.basicConfig(level=settings.log_level)
 
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Startup: create the connection pool once per process. The engine connects lazily,
+        # so the app still starts if the database is briefly unavailable.
+        engine = create_engine(settings)
+        app.state.sessionmaker = create_sessionmaker(engine)
+        yield
+        # Shutdown: close pooled connections cleanly (ECS sends SIGTERM before stopping).
+        await engine.dispose()
+
     app = FastAPI(
         title=settings.app_name,
+        lifespan=lifespan,
         # Interactive docs are handy locally; don't publish them in production.
         docs_url=None if settings.is_production else "/docs",
         redoc_url=None,

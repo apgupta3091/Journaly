@@ -1,0 +1,67 @@
+import uuid
+from datetime import date
+from enum import StrEnum
+from typing import TYPE_CHECKING
+
+from sqlalchemy import Date, Enum, ForeignKey, Index, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.models.user import User
+
+
+class EntrySource(StrEnum):
+    AUDIO = "audio"
+    TEXT = "text"
+
+
+class EntryStatus(StrEnum):
+    """Lifecycle of an entry. Audio goes through every state; text starts at TRANSCRIBED.
+
+    pending_upload -> uploaded -> transcribing -> transcribed -> analyzed
+    Any step can move to failed.
+    """
+
+    PENDING_UPLOAD = "pending_upload"
+    UPLOADED = "uploaded"
+    TRANSCRIBING = "transcribing"
+    TRANSCRIBED = "transcribed"
+    ANALYZED = "analyzed"
+    FAILED = "failed"
+
+
+def _enum_column(enum_cls: type[StrEnum]) -> Enum:
+    # Store enums as VARCHAR plus a CHECK constraint, not a native Postgres ENUM type.
+    # Adding a value to a native ENUM needs an awkward migration; changing a CHECK is easy.
+    return Enum(
+        enum_cls,
+        native_enum=False,
+        create_constraint=True,  # off by default; without it Postgres accepts any string
+        length=32,
+        values_callable=lambda cls: [member.value for member in cls],
+        validate_strings=True,
+    )
+
+
+class Entry(TimestampMixin, Base):
+    __tablename__ = "entries"
+    __table_args__ = (
+        # The most common query is "this user's entries between two dates".
+        Index("ix_entries_user_id_entry_date", "user_id", "entry_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # The calendar day in the user's timezone, not the UTC date the row was created.
+    entry_date: Mapped[date] = mapped_column(Date)
+    source: Mapped[EntrySource] = mapped_column(_enum_column(EntrySource))
+    status: Mapped[EntryStatus] = mapped_column(_enum_column(EntryStatus))
+
+    transcript: Mapped[str | None] = mapped_column(Text)
+    audio_s3_key: Mapped[str | None] = mapped_column(String(1024))
+    duration_seconds: Mapped[int | None] = mapped_column(Integer)
+    error_message: Mapped[str | None] = mapped_column(Text)
+
+    user: Mapped["User"] = relationship(back_populates="entries")
