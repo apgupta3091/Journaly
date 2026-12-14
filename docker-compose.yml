@@ -1,0 +1,36 @@
+# Local development stack:  make up   (or: docker compose up --build)
+services:
+  api:
+    build:
+      context: ./backend
+      target: runtime
+    ports:
+      - "8000:8000"
+    environment:
+      JOURNALY_ENVIRONMENT: local
+      JOURNALY_LOG_LEVEL: DEBUG
+    # Mount the source code and enable --reload so edits apply without rebuilding the image.
+    volumes:
+      - ./backend/app:/app/app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  # The API doesn't use Postgres yet; PR 3 connects it. It's in the stack now so the
+  # database is ready to go.
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: journaly
+      POSTGRES_PASSWORD: journaly  # local-only credentials; never use these elsewhere
+      POSTGRES_DB: journaly
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U journaly -d journaly"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
