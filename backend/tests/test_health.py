@@ -21,10 +21,24 @@ def test_docs_available_outside_production(client: TestClient) -> None:
 
 
 def test_docs_hidden_in_production() -> None:
-    app = create_app(Settings(environment=Environment.PROD))
+    prod = Settings(
+        environment=Environment.PROD,
+        database_url="postgresql+asyncpg://app:secret@db:5432/journaly",
+    )
+    app = create_app(prod)
     with TestClient(app) as prod_client:
         assert prod_client.get("/docs").status_code == 404
         assert prod_client.get("/openapi.json").status_code == 404
+
+
+def test_readiness_through_real_app_startup(migrated_database: str, client: TestClient) -> None:
+    """No dependency overrides for the DB: exercises the lifespan-created engine and the real
+    get_db_session dependency. (TestClient runs startup/shutdown; ASGITransport doesn't.)
+    """
+    response = client.get("/health/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "database": "ok"}
 
 
 async def test_readiness_ok_when_database_reachable(async_client: AsyncClient) -> None:

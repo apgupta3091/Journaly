@@ -23,9 +23,16 @@ def create_engine(settings: Settings) -> AsyncEngine:
     return create_async_engine(
         settings.database_url,
         pool_size=settings.database_pool_size,
+        max_overflow=settings.database_max_overflow,
         # Check that a pooled connection is still alive before using it. RDS can drop idle
         # connections, e.g. during maintenance or a failover.
         pool_pre_ping=True,
+        connect_args={
+            # asyncpg options: give up connecting after N seconds, and cancel any single
+            # query that runs longer than M seconds.
+            "timeout": settings.database_connect_timeout,
+            "command_timeout": settings.database_command_timeout,
+        },
     )
 
 

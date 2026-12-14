@@ -62,6 +62,9 @@ class Entry(TimestampMixin, Base):
     transcript: Mapped[str | None] = mapped_column(Text)
     audio_s3_key: Mapped[str | None] = mapped_column(String(1024))
     duration_seconds: Mapped[int | None] = mapped_column(Integer)
+    # Short error code or sanitized message only. Never copy transcript text or raw
+    # provider responses in here: journal content is personal data.
     error_message: Mapped[str | None] = mapped_column(Text)
 
-    user: Mapped["User"] = relationship(back_populates="entries")
+    # lazy="raise": load explicitly with selectinload/joinedload (see User.entries).
+    user: Mapped["User"] = relationship(back_populates="entries", lazy="raise")
