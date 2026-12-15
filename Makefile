@@ -2,6 +2,10 @@
 .DEFAULT_GOAL := help
 BACKEND := cd backend &&
 
+# Local commands sign requests in with fake auth ("Authorization: Bearer alice") unless you
+# set JOURNALY_AUTH_MODE yourself. The app refuses fake auth in dev/prod regardless.
+export JOURNALY_AUTH_MODE ?= fake
+
 .PHONY: help install lint format typecheck test check run migrate revision up down logs build clean
 
 help: ## Show this help

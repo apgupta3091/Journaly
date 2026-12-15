@@ -11,6 +11,8 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0",
     "asyncpg>=0.32.0",
     "alembic>=1.20.1",
+    "pyjwt[crypto]>=2.10",
+    "httpx2>=2.18.1",
 ]
 
 [dependency-groups]
@@ -19,7 +21,6 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4.0",
-    "httpx2>=2.18.1",
     "pytest-asyncio>=1.5.0",
 ]
 

@@ -7,10 +7,12 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import httpx2
 from fastapi import FastAPI
 
 from app.api.router import api_router
 from app.api.routes import health
+from app.auth.dependencies import build_token_verifier
 from app.core.config import Settings, get_settings
 from app.db.session import create_engine, create_sessionmaker
 
@@ -25,7 +27,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # so the app still starts if the database is briefly unavailable.
         engine = create_engine(settings)
         app.state.sessionmaker = create_sessionmaker(engine)
-        yield
+        # One HTTP client (its own connection pool) for fetching Cognito's signing keys.
+        async with httpx2.AsyncClient(timeout=settings.jwks_fetch_timeout_seconds) as http:
+            app.state.token_verifier = build_token_verifier(settings, http)
+            yield
         # Shutdown: close pooled connections cleanly (ECS sends SIGTERM before stopping).
         await engine.dispose()
 

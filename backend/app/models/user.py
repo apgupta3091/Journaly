@@ -16,7 +16,8 @@ class User(TimestampMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     # Cognito's stable user ID (the JWT "sub" claim). Email can change; this can't.
     cognito_sub: Mapped[str] = mapped_column(String(64), unique=True)
-    email: Mapped[str] = mapped_column(String(320))
+    # Optional: Cognito access tokens don't include email unless the pool adds it.
+    email: Mapped[str | None] = mapped_column(String(320))
     display_name: Mapped[str | None] = mapped_column(String(100))
     # IANA name such as "America/New_York". It decides which calendar day an entry belongs
     # to, and when "this week" ends for recaps.

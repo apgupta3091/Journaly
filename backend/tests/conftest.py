@@ -1,18 +1,27 @@
 import asyncio
 import os
-from collections.abc import AsyncIterator, Iterator
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import asyncpg
+import httpx2
+import jwt
 import pytest
 from alembic import command
 from alembic.config import Config
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from httpx2 import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
-from app.core.config import Environment, Settings, get_settings
+from app.auth.dependencies import get_token_verifier
+from app.auth.jwks import JWKSCache
+from app.auth.tokens import CognitoTokenVerifier
+from app.core.config import AuthMode, Environment, Settings, get_settings
 from app.db.session import get_db_session
 from app.main import create_app
 
@@ -25,12 +34,29 @@ TEST_DATABASE_URL = os.environ.get(
 )
 
 
+TEST_POOL_ID = "us-east-1_TestPool1"
+TEST_CLIENT_ID = "test-app-client"
+TEST_KID = "test-key-1"
+
+
+def make_settings(**overrides: Any) -> Settings:
+    """Settings for tests: real Cognito mode, pointed at a made-up user pool."""
+    fields: dict[str, Any] = {
+        "environment": Environment.TEST,
+        "database_url": TEST_DATABASE_URL,
+        "auth_mode": AuthMode.COGNITO,
+        "cognito_user_pool_id": TEST_POOL_ID,
+        "cognito_app_client_id": TEST_CLIENT_ID,
+    } | overrides
+    return Settings(_env_file=None, **fields)
+
+
 # ---------------------------------------------------------------- app fixtures (no DB)
 
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(environment=Environment.TEST, database_url=TEST_DATABASE_URL)
+    return make_settings()
 
 
 @pytest.fixture
@@ -133,7 +159,9 @@ async def db_session(db_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
 
 
 @pytest.fixture
-async def async_client(settings: Settings, db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
+async def async_client(
+    settings: Settings, db_session: AsyncSession, token_verifier: CognitoTokenVerifier
+) -> AsyncIterator[AsyncClient]:
     """HTTP client for endpoints that use the database.
 
     It runs the app in the test's own event loop. (TestClient runs the app in another thread
@@ -142,5 +170,83 @@ async def async_client(settings: Settings, db_session: AsyncSession) -> AsyncIte
     app = create_app(settings)
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_db_session] = lambda: db_session
+    # ASGITransport skips the lifespan, so provide the verifier it would have built.
+    app.dependency_overrides[get_token_verifier] = lambda: token_verifier
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield client
+
+
+# ---------------------------------------------------------------- auth fixtures
+#
+# Tests play the part of Cognito: they hold an RSA private key, sign tokens with it, and serve
+# the matching public key as a JWKS through a fake HTTP transport. No network involved.
+
+
+@pytest.fixture(scope="session")
+def signing_key() -> rsa.RSAPrivateKey:
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def public_jwk(key: rsa.RSAPrivateKey, kid: str) -> dict[str, Any]:
+    jwk: dict[str, Any] = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    return jwk | {"kid": kid, "alg": "RS256", "use": "sig"}
+
+
+TokenFactory = Callable[..., str]
+
+
+@pytest.fixture
+def make_token(signing_key: rsa.RSAPrivateKey) -> TokenFactory:
+    """Build a Cognito-style access token. Pass claim overrides; None removes a claim."""
+
+    def factory(*, kid: str = TEST_KID, key: Any = None, alg: str = "RS256", **claims: Any) -> str:
+        now = int(time.time())
+        payload: dict[str, Any] = {
+            "sub": str(uuid.uuid4()),
+            "iss": f"https://cognito-idp.us-east-1.amazonaws.com/{TEST_POOL_ID}",
+            "client_id": TEST_CLIENT_ID,
+            "token_use": "access",
+            "scope": "aws.cognito.signin.user.admin",
+            "iat": now,
+            "exp": now + 3600,
+        } | claims
+        payload = {name: value for name, value in payload.items() if value is not None}
+        return jwt.encode(payload, key or signing_key, algorithm=alg, headers={"kid": kid})
+
+    return factory
+
+
+class FakeJWKSEndpoint:
+    """Stands in for Cognito's /.well-known/jwks.json and counts how often it's called."""
+
+    def __init__(self, keys: list[dict[str, Any]]) -> None:
+        self.keys = keys
+        self.calls = 0
+        self.fail = False
+
+    def handler(self, request: httpx2.Request) -> httpx2.Response:
+        self.calls += 1
+        if self.fail:
+            return httpx2.Response(500)
+        return httpx2.Response(200, json={"keys": self.keys})
+
+
+@pytest.fixture
+def jwks_endpoint(signing_key: rsa.RSAPrivateKey) -> FakeJWKSEndpoint:
+    return FakeJWKSEndpoint([public_jwk(signing_key, TEST_KID)])
+
+
+@pytest.fixture
+async def jwks_http(jwks_endpoint: FakeJWKSEndpoint) -> AsyncIterator[httpx2.AsyncClient]:
+    transport = httpx2.MockTransport(jwks_endpoint.handler)
+    async with httpx2.AsyncClient(transport=transport) as http:
+        yield http
+
+
+@pytest.fixture
+def token_verifier(settings: Settings, jwks_http: httpx2.AsyncClient) -> CognitoTokenVerifier:
+    jwks = JWKSCache(settings.cognito_jwks_url, jwks_http, ttl=3600, min_refresh_interval=60)
+    assert settings.cognito_app_client_id
+    return CognitoTokenVerifier(
+        jwks, issuer=settings.cognito_issuer, client_id=settings.cognito_app_client_id
+    )
