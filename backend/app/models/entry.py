@@ -48,8 +48,18 @@ def _enum_column(enum_cls: type[StrEnum]) -> Enum:
 class Entry(TimestampMixin, Base):
     __tablename__ = "entries"
     __table_args__ = (
-        # The most common query is "this user's entries between two dates".
-        Index("ix_entries_user_id_entry_date", "user_id", "entry_date"),
+        # Serves both common queries:
+        #   - "this user's entries between two dates" (uses the leading user_id, entry_date)
+        #   - the paginated entry list, sorted newest first by (entry_date, created_at, id).
+        #     Postgres can walk a B-tree index backwards, so ascending columns still serve a
+        #     DESC sort, and the cursor's row comparison becomes an index range scan.
+        Index(
+            "ix_entries_user_id_entry_date_created_at_id",
+            "user_id",
+            "entry_date",
+            "created_at",
+            "id",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
