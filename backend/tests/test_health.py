@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Environment, Settings
 from app.db.session import create_engine, create_sessionmaker, get_db_session
 from app.main import create_app
+from tests.conftest import make_settings
 
 
 def test_health_returns_ok(client: TestClient) -> None:
@@ -21,7 +22,7 @@ def test_docs_available_outside_production(client: TestClient) -> None:
 
 
 def test_docs_hidden_in_production() -> None:
-    prod = Settings(
+    prod = make_settings(
         environment=Environment.PROD,
         database_url="postgresql+asyncpg://app:secret@db:5432/journaly",
     )

@@ -9,6 +9,8 @@ services:
     environment:
       JOURNALY_ENVIRONMENT: local
       JOURNALY_LOG_LEVEL: DEBUG
+      # Local only: "Authorization: Bearer alice" signs you in as user "alice".
+      JOURNALY_AUTH_MODE: fake
       # Inside the compose network, Postgres is reachable at the service name "db".
       JOURNALY_DATABASE_URL: postgresql+asyncpg://journaly:journaly@db:5432/journaly
     depends_on:

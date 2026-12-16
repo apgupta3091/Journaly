@@ -24,6 +24,25 @@ make down      # stop the stack
 3. Read the generated file. Autogenerate is a draft, not gospel.
 4. `make migrate` applies it. `tests/test_migrations.py` fails if models and migrations disagree.
 
+## Authentication
+
+Every `/api/v1` route that depends on `CurrentUser` needs `Authorization: Bearer <token>`.
+
+- **Cognito mode** (the default, and the only mode allowed in `dev`/`prod`): the token must be
+  a Cognito **access token** from our user pool and app client. The API checks the RS256
+  signature against Cognito's public keys (cached in memory), plus expiry, issuer,
+  `token_use` and `client_id`. Set `JOURNALY_COGNITO_USER_POOL_ID` and
+  `JOURNALY_COGNITO_APP_CLIENT_ID`.
+- **Fake mode** (local/test only): the token is just a user ID. `make run`, `make up` and
+  `.env.example` turn it on:
+
+  ```bash
+  curl -H "Authorization: Bearer alice" localhost:8000/api/v1/me
+  ```
+
+There's no sign-up endpoint. Cognito owns accounts, and a user's row in `users` is created on
+their first authenticated request.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every pull request and every push to `main`. It has four
