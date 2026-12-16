@@ -27,6 +27,11 @@ class TimestampMixin:
     row (an UPDATE written in raw SQL would not refresh it).
     """
 
+    # Read server-generated values (created_at, updated_at) back in the same INSERT/UPDATE
+    # statement via RETURNING. Without this, SQLAlchemy marks updated_at as "expired" after
+    # an UPDATE, and reading it would need a lazy reload, which async sessions can't do.
+    __mapper_args__ = {"eager_defaults": True}
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
