@@ -1,0 +1,13 @@
+# Copy to backend.hcl (gitignored) and fill in the bucket name printed by bootstrap:
+#   cd ../../bootstrap && terraform output state_bucket_name
+
+bucket = "journaly-tfstate-<ACCOUNT_ID>-us-east-1"
+key    = "envs/dev/terraform.tfstate"
+region = "us-east-1"
+
+# S3-native state locking (Terraform >= 1.10): writes envs/dev/terraform.tfstate.tflock next
+# to the state while an operation runs. Replaces the older DynamoDB lock table.
+use_lockfile = true
+
+# Ask S3 to encrypt the state object (the bucket also encrypts by default).
+encrypt = true

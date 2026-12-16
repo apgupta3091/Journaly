@@ -1,0 +1,30 @@
+# Provider plugins and module caches downloaded by `terraform init`. Large, platform-specific,
+# and reproducible, so never committed. (`.terraform.lock.hcl` IS committed: it pins the exact
+# provider versions + checksums, like uv.lock does for Python.)
+.terraform/
+
+# State files can contain secrets (DB passwords, resource attributes) and real account IDs.
+# Real state lives in the remote S3 bucket; bootstrap's local state stays on your machine.
+*.tfstate
+*.tfstate.*
+
+# Variable files often hold account-specific or secret values. Commit only *.example templates.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Real backend config contains your bucket name (which embeds your account ID).
+backend.hcl
+!backend.hcl.example
+
+# Saved plan files can contain sensitive values too.
+*.tfplan
+tfplan
+
+# Crash logs and CLI override files (overrides are for local experiments only).
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
