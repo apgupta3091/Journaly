@@ -7,7 +7,7 @@ CI runs `uv sync --locked`). Ruff (line length 100) and **mypy strict** must pas
 ## Code map
 - `app/main.py`: `create_app(settings)` factory.
   - The lifespan creates per-process resources and stores them on `app.state`: the DB
-    engine/sessionmaker, an `httpx2.AsyncClient`, and the token verifier.
+    engine/sessionmaker, an `httpx2.AsyncClient`, the token verifier, and `AudioStorage`.
 - `app/core/config.py`: `Settings` (pydantic-settings, `JOURNALY_` env prefix).
   - Read config through `Depends(get_settings)`, never from `os.environ`.
   - Settings validators fail startup on dangerous combinations. Add one whenever you add a
@@ -19,6 +19,11 @@ CI runs `uv sync --locked`). Ruff (line length 100) and **mypy strict** must pas
   - `tokens.py`: `CognitoTokenVerifier` / `FakeTokenVerifier`.
   - `dependencies.py`: `get_current_user` / `CurrentUser`.
 - `app/services/`: business logic that takes an `AsyncSession`. Routes stay thin.
+  - `entry_status.py`: the status state machine. Change `entry.status` only through
+    `transition()`; never assign it directly.
+- `app/storage/audio.py`: the only module that calls boto3. `AudioStorage` presigns S3 PUT
+  URLs and checks uploads. Blocking S3 calls run via `asyncio.to_thread`. Routes get it via
+  `Depends(get_audio_storage)`; S3 failures raise `StorageUnavailableError` and become 503.
 - `app/schemas/`: Pydantic request/response models. Never return ORM objects directly, and
   never expose `cognito_sub`.
 - `app/models/`: SQLAlchemy models. Import every new model in `app/models/__init__.py`.
@@ -48,8 +53,11 @@ CI runs `uv sync --locked`). Ruff (line length 100) and **mypy strict** must pas
   and migrated once per run). The reset refuses any database not ending in `_test`.
 - Fixtures (`tests/conftest.py`):
   - `client`: TestClient, which runs the lifespan. Use it for no-DB/startup tests.
-  - `async_client`: app in the test's event loop with `get_db_session` and
-    `get_token_verifier` overridden. Use it for DB-backed endpoints.
+  - `async_client`: app in the test's event loop with `get_db_session`,
+    `get_token_verifier` and `get_audio_storage` overridden. Use it for DB-backed endpoints.
+    `api_app` is the app behind it, for swapping a dependency inside one test.
+  - `audio_storage` / `s3_client`: moto's in-memory S3 with the test bucket created, under
+    fake AWS credentials.
   - `db_session`: rolled back after each test. `commit()` inside it is safe.
   - `make_token(**claims)`: a signed Cognito-style access token. Pass `None` for a claim
     to drop it.

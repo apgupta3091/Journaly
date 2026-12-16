@@ -9,6 +9,8 @@ def _cognito_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JOURNALY_AUTH_MODE", "cognito")
     for name, value in COGNITO_ENV.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setenv("JOURNALY_AUDIO_BUCKET", "journaly-audio-test")
+    monkeypatch.delenv("JOURNALY_S3_ENDPOINT_URL", raising=False)
 
 
 def test_settings_read_prefixed_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,4 +118,54 @@ def test_fake_auth_refused_when_deployed(monkeypatch: pytest.MonkeyPatch, enviro
         monkeypatch.setenv(name, value)
 
     with pytest.raises(ValueError, match="JOURNALY_AUTH_MODE=fake is not allowed"):
+        Settings(_env_file=None)
+
+
+# ---------------------------------------------------------------- audio settings
+
+DEPLOYED_DB = "postgresql+asyncpg://app:secret@rds:5432/journaly"
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+def test_deployed_environments_require_audio_bucket(
+    monkeypatch: pytest.MonkeyPatch, environment: str
+) -> None:
+    monkeypatch.setenv("JOURNALY_ENVIRONMENT", environment)
+    monkeypatch.setenv("JOURNALY_DATABASE_URL", DEPLOYED_DB)
+    monkeypatch.delenv("JOURNALY_AUDIO_BUCKET")
+
+    with pytest.raises(ValueError, match="JOURNALY_AUDIO_BUCKET must be set"):
+        Settings(_env_file=None)
+
+
+def test_audio_bucket_optional_locally(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JOURNALY_ENVIRONMENT", "local")
+    monkeypatch.delenv("JOURNALY_AUDIO_BUCKET")
+
+    assert Settings(_env_file=None).audio_bucket is None
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+def test_s3_endpoint_override_refused_when_deployed(
+    monkeypatch: pytest.MonkeyPatch, environment: str
+) -> None:
+    monkeypatch.setenv("JOURNALY_ENVIRONMENT", environment)
+    monkeypatch.setenv("JOURNALY_DATABASE_URL", DEPLOYED_DB)
+    monkeypatch.setenv("JOURNALY_S3_ENDPOINT_URL", "http://evil.example.com")
+
+    with pytest.raises(ValueError, match="JOURNALY_S3_ENDPOINT_URL is not allowed"):
+        Settings(_env_file=None)
+
+
+def test_s3_endpoint_override_allowed_locally(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JOURNALY_S3_ENDPOINT_URL", "http://localhost:4566")
+
+    assert Settings(_env_file=None).s3_endpoint_url == "http://localhost:4566"
+
+
+@pytest.mark.parametrize("seconds", ["30", "7200"])
+def test_upload_url_expiry_is_bounded(monkeypatch: pytest.MonkeyPatch, seconds: str) -> None:
+    monkeypatch.setenv("JOURNALY_AUDIO_UPLOAD_URL_EXPIRY_SECONDS", seconds)
+
+    with pytest.raises(ValueError):
         Settings(_env_file=None)
