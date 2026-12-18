@@ -11,13 +11,16 @@ import binascii
 import json
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Entry, EntrySource, EntryStatus, User
+from app.schemas.entry import AUDIO_CONTENT_TYPES
+from app.services.entry_status import transition
+from app.storage.audio import AudioStorage
 
 # Statuses where a transcript exists and can be edited. Audio entries earlier in the pipeline
 # don't have one yet, and the transcription worker will overwrite it.
@@ -38,6 +41,18 @@ class FutureEntryDateError(Exception):
 
 class InvalidCursorError(Exception):
     """The pagination cursor couldn't be decoded."""
+
+
+class NotAwaitingUploadError(Exception):
+    """Not an audio entry waiting for its upload (text entry, or already uploaded/failed)."""
+
+
+class UploadMissingError(Exception):
+    """upload-complete was called but no audio object exists in S3 yet."""
+
+
+class UploadTooLargeError(Exception):
+    """The uploaded file is over the size limit. It has been deleted; upload again."""
 
 
 def today_for(user: User) -> date:
@@ -181,15 +196,130 @@ async def update_entry(
             raise EntryNotEditableError
         entry.transcript = transcript
         # The old analysis described the old text. Step back so the entry gets analyzed again.
-        entry.status = EntryStatus.TRANSCRIBED
+        # (A TRANSCRIBED entry is already waiting for analysis, so it stays as it is.)
+        if entry.status == EntryStatus.ANALYZED:
+            transition(entry, EntryStatus.TRANSCRIBED)
 
     await session.commit()
     return entry
 
 
 async def delete_entry(session: AsyncSession, user: User, entry_id: uuid.UUID) -> None:
-    # Audio in S3 isn't cleaned up yet: entries don't have audio until the upload flow lands.
-    # Account deletion (a later PR) will remove S3 objects along with rows.
+    # The audio object in S3 isn't deleted here yet. A bucket lifecycle rule or the account
+    # deletion PR will clean up orphaned audio, so a slow S3 call never blocks a delete.
     entry = await get_entry(session, user, entry_id)
     await session.delete(entry)
     await session.commit()
+
+
+# ---------------------------------------------------------------- audio upload
+
+
+async def create_audio_entry(
+    session: AsyncSession, user: User, *, entry_date: date | None
+) -> Entry:
+    """A voice entry with no audio yet. It waits at PENDING_UPLOAD until the upload lands."""
+    if entry_date is None:
+        entry_date = today_for(user)
+    else:
+        _check_entry_date(user, entry_date)
+
+    entry = Entry(
+        user_id=user.id,
+        entry_date=entry_date,
+        source=EntrySource.AUDIO,
+        status=EntryStatus.PENDING_UPLOAD,
+    )
+    session.add(entry)
+    await session.commit()
+    return entry
+
+
+def _audio_key(entry: Entry, content_type: str) -> str:
+    # The server decides the key, never the client: otherwise a client could overwrite
+    # another user's file or write anywhere in the bucket. Grouping by user_id (our internal
+    # ID, not the Cognito sub) makes "delete all of this user's audio" a single prefix.
+    return f"audio/{entry.user_id}/{entry.id}.{AUDIO_CONTENT_TYPES[content_type]}"
+
+
+def _require_pending_upload(entry: Entry) -> None:
+    if entry.source != EntrySource.AUDIO or entry.status != EntryStatus.PENDING_UPLOAD:
+        raise NotAwaitingUploadError
+
+
+@dataclass(frozen=True)
+class UploadUrl:
+    url: str
+    content_type: str
+    expires_at: datetime
+
+
+async def create_upload_url(
+    session: AsyncSession,
+    storage: AudioStorage,
+    user: User,
+    entry_id: uuid.UUID,
+    *,
+    content_type: str,
+    expires_in: int,
+) -> UploadUrl:
+    """A presigned PUT URL for this entry's audio.
+
+    Can be called again while the entry is still pending (say the URL expired before the
+    upload finished); each call replaces the stored key, so the latest URL is the one that
+    upload-complete checks.
+    """
+    entry = await get_entry(session, user, entry_id)
+    _require_pending_upload(entry)
+
+    key = _audio_key(entry, content_type)
+    # Taken before signing, so the expiry we report is never later than the real one.
+    expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
+    url = storage.presigned_put_url(key, content_type, expires_in)
+
+    entry.audio_s3_key = key
+    await session.commit()
+    return UploadUrl(url=url, content_type=content_type, expires_at=expires_at)
+
+
+async def complete_upload(
+    session: AsyncSession,
+    storage: AudioStorage,
+    user: User,
+    entry_id: uuid.UUID,
+    *,
+    max_bytes: int,
+) -> Entry:
+    """Confirm the audio is in S3 and move the entry from PENDING_UPLOAD to UPLOADED.
+
+    We check S3 ourselves rather than trusting the client's word that the upload worked.
+    In PR 13 an S3 "object created" event (S3 -> SQS -> Lambda) will start transcription;
+    this call stays as the quick way for the app to learn the upload was accepted.
+    """
+    entry = await get_entry(session, user, entry_id)
+
+    # Idempotent: if the app retries after a dropped response, the upload already succeeded,
+    # so answer with the entry instead of an error.
+    if entry.source == EntrySource.AUDIO and entry.status not in (
+        EntryStatus.PENDING_UPLOAD,
+        EntryStatus.FAILED,
+    ):
+        return entry
+
+    _require_pending_upload(entry)
+    if entry.audio_s3_key is None:  # upload-url was never requested
+        raise UploadMissingError
+
+    size = await storage.object_size(entry.audio_s3_key)
+    if size is None:
+        raise UploadMissingError
+    # A presigned PUT can't cap the file size (only a presigned POST can), so the limit is
+    # enforced here. Delete the oversized file and stay at PENDING_UPLOAD so the user can
+    # upload a smaller one.
+    if size > max_bytes:
+        await storage.delete(entry.audio_s3_key)
+        raise UploadTooLargeError
+
+    transition(entry, EntryStatus.UPLOADED)
+    await session.commit()
+    return entry

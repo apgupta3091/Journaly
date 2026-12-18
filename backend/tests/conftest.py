@@ -4,7 +4,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import asyncpg
 import httpx2
@@ -13,8 +13,10 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import ASGITransport, AsyncClient
+from moto import mock_aws
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
@@ -24,6 +26,10 @@ from app.auth.tokens import CognitoTokenVerifier
 from app.core.config import AuthMode, Environment, Settings, get_settings
 from app.db.session import get_db_session
 from app.main import create_app
+from app.storage.audio import AudioStorage, build_s3_client, get_audio_storage
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3 import S3Client
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -37,6 +43,8 @@ TEST_DATABASE_URL = os.environ.get(
 TEST_POOL_ID = "us-east-1_TestPool1"
 TEST_CLIENT_ID = "test-app-client"
 TEST_KID = "test-key-1"
+TEST_BUCKET = "journaly-audio-test"
+TEST_REGION = "us-east-1"
 
 
 def make_settings(**overrides: Any) -> Settings:
@@ -47,6 +55,8 @@ def make_settings(**overrides: Any) -> Settings:
         "auth_mode": AuthMode.COGNITO,
         "cognito_user_pool_id": TEST_POOL_ID,
         "cognito_app_client_id": TEST_CLIENT_ID,
+        "audio_bucket": TEST_BUCKET,
+        "aws_region": TEST_REGION,
     } | overrides
     return Settings(_env_file=None, **fields)
 
@@ -158,21 +168,65 @@ async def db_session(db_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
             await transaction.rollback()
 
 
+# ---------------------------------------------------------------- AWS fixtures
+
+
 @pytest.fixture
-async def async_client(
-    settings: Settings, db_session: AsyncSession, token_verifier: CognitoTokenVerifier
-) -> AsyncIterator[AsyncClient]:
+def aws_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake AWS credentials for moto. If a mock were ever missed, boto3 would sign with these
+    dummy keys (and fail) instead of finding your real ones and touching a real account."""
+    for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", TEST_REGION)
+    # Don't read ~/.aws/config or credentials files at all.
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+
+
+@pytest.fixture
+def audio_storage(settings: Settings, aws_credentials: None) -> Iterator[AudioStorage]:
+    """AudioStorage backed by moto's in-memory S3, with the test bucket already created."""
+    with mock_aws():
+        client = build_s3_client(settings)
+        client.create_bucket(Bucket=TEST_BUCKET)
+        yield AudioStorage(client, TEST_BUCKET)
+
+
+@pytest.fixture
+def s3_client(audio_storage: AudioStorage, settings: Settings) -> "S3Client":
+    """A raw boto3 client against the same moto S3, for tests to upload or inspect objects."""
+    return build_s3_client(settings)
+
+
+@pytest.fixture
+def api_app(
+    settings: Settings,
+    db_session: AsyncSession,
+    token_verifier: CognitoTokenVerifier,
+    audio_storage: AudioStorage,
+) -> FastAPI:
+    """The app behind async_client. Take it to swap a dependency within one test."""
+    app = create_app(settings)
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    # ASGITransport skips the lifespan, so provide what it would have built.
+    app.dependency_overrides[get_token_verifier] = lambda: token_verifier
+    app.dependency_overrides[get_audio_storage] = lambda: audio_storage
+    return app
+
+
+@pytest.fixture
+async def async_client(api_app: FastAPI) -> AsyncIterator[AsyncClient]:
     """HTTP client for endpoints that use the database.
 
     It runs the app in the test's own event loop. (TestClient runs the app in another thread
     with its own loop, which asyncpg connections can't be shared across.)
     """
-    app = create_app(settings)
-    app.dependency_overrides[get_settings] = lambda: settings
-    app.dependency_overrides[get_db_session] = lambda: db_session
-    # ASGITransport skips the lifespan, so provide the verifier it would have built.
-    app.dependency_overrides[get_token_verifier] = lambda: token_verifier
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    transport = ASGITransport(app=api_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
 
 

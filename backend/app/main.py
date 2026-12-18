@@ -15,6 +15,7 @@ from app.api.routes import health
 from app.auth.dependencies import build_token_verifier
 from app.core.config import Settings, get_settings
 from app.db.session import create_engine, create_sessionmaker
+from app.storage.audio import build_audio_storage
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -27,6 +28,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # so the app still starts if the database is briefly unavailable.
         engine = create_engine(settings)
         app.state.sessionmaker = create_sessionmaker(engine)
+        # One S3 client per process: boto3 clients are thread-safe and pool connections, and
+        # building one is slow enough (it loads API models) that per-request would hurt.
+        app.state.audio_storage = build_audio_storage(settings)
         # One HTTP client (its own connection pool) for fetching Cognito's signing keys.
         async with httpx2.AsyncClient(timeout=settings.jwks_fetch_timeout_seconds) as http:
             app.state.token_verifier = build_token_verifier(settings, http)

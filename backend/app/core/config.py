@@ -70,6 +70,20 @@ class Settings(BaseSettings):
     jwks_min_refresh_interval_seconds: float = Field(default=60, ge=0)
     jwks_fetch_timeout_seconds: float = Field(default=5, gt=0)
 
+    # Audio uploads (S3). AWS credentials are NOT settings: boto3 finds them itself (the ECS
+    # task role on AWS, your ~/.aws profile or env vars locally), so no keys live in config.
+    # Required in dev/prod. Unset locally means audio routes answer 503; text entries work.
+    audio_bucket: str | None = None
+    aws_region: str = "us-east-1"
+    # Point S3 calls at LocalStack (e.g. http://localhost:4566). Local/test only.
+    s3_endpoint_url: str | None = None
+    # How long a presigned upload URL stays valid. Short, because anyone holding the URL can
+    # upload with it; long enough to record-then-upload on a slow connection.
+    audio_upload_url_expiry_seconds: int = Field(default=900, ge=60, le=3600)
+    # 10 minutes of m4a at a typical 64-128 kbps is 5-10 MB. 50 MiB leaves room for WAV
+    # while stopping someone from parking huge files in our bucket.
+    audio_max_upload_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
+
     @model_validator(mode="after")
     def _check_auth_config(self) -> Self:
         if self.auth_mode == AuthMode.FAKE:
@@ -106,6 +120,22 @@ class Settings(BaseSettings):
         if deployed and self.database_url == LOCAL_DATABASE_URL:
             raise ValueError(
                 f"JOURNALY_DATABASE_URL must be set when environment is {self.environment}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_audio_config(self) -> Self:
+        deployed = self.environment in (Environment.DEV, Environment.PROD)
+        if deployed and not self.audio_bucket:
+            raise ValueError(
+                f"JOURNALY_AUDIO_BUCKET must be set when environment is {self.environment}"
+            )
+        # An endpoint override sends users' audio, and requests signed with our AWS
+        # credentials, to whatever host it names. On AWS the real S3 endpoint is always
+        # right, so a value here can only be a mistake (or tampering): refuse to start.
+        if deployed and self.s3_endpoint_url:
+            raise ValueError(
+                f"JOURNALY_S3_ENDPOINT_URL is not allowed when environment is {self.environment}"
             )
         return self
 
