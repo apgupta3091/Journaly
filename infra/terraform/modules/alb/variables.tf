@@ -30,8 +30,14 @@ variable "health_check_path" {
   default     = "/health"
 }
 
+variable "enable_https" {
+  description = "Add an HTTPS listener (and redirect HTTP to it). Requires certificate_arn."
+  type        = bool
+  default     = false
+}
+
 variable "certificate_arn" {
-  description = "ACM certificate for HTTPS. null = HTTP-only (first apply / no domain yet)."
+  description = "ACM certificate for HTTPS. Only used when enable_https is true."
   type        = string
   default     = null
 }

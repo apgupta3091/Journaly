@@ -9,6 +9,9 @@ data "aws_caller_identity" "current" {}
 locals {
   # Distinct secret ARNs, for the IAM policy (one secret can feed several env vars).
   secret_arns = distinct([for s in values(var.secrets) : s.secret_arn])
+  # Decide "create the policy?" from the map's keys, which are known at plan time. Counting
+  # secret_arns instead fails on the first plan: the ARNs don't exist until apply.
+  has_secrets = length(var.secrets) > 0
 }
 
 resource "aws_ecs_cluster" "this" {
@@ -67,7 +70,7 @@ resource "aws_iam_role_policy_attachment" "execution" {
 
 # Read exactly the secrets this task injects, nothing else.
 data "aws_iam_policy_document" "read_secrets" {
-  count = length(local.secret_arns) > 0 ? 1 : 0
+  count = local.has_secrets ? 1 : 0
 
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
@@ -76,7 +79,7 @@ data "aws_iam_policy_document" "read_secrets" {
 }
 
 resource "aws_iam_role_policy" "execution_secrets" {
-  count = length(local.secret_arns) > 0 ? 1 : 0
+  count = local.has_secrets ? 1 : 0
 
   name   = "read-injected-secrets"
   role   = aws_iam_role.execution.id

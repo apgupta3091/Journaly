@@ -14,9 +14,11 @@ variable "subnet_ids" {
 }
 
 variable "allowed_security_group_ids" {
-  description = "Security groups allowed to connect on 5432 (e.g. the API tasks)."
-  type        = list(string)
-  default     = []
+  # A map, not a list: for_each needs keys Terraform knows at plan time. The SG IDs (values)
+  # often don't exist until apply, but static keys like "api" always do.
+  description = "Security groups allowed to connect on 5432, keyed by a static label, e.g. { api = sg-... }."
+  type        = map(string)
+  default     = {}
 }
 
 variable "instance_class" {

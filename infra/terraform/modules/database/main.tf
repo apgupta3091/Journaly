@@ -22,14 +22,14 @@ resource "aws_security_group" "this" {
 # keeps working as tasks come and go with new IPs, and nothing else in the VPC gets in.
 # No egress rules: the database never starts connections of its own.
 resource "aws_vpc_security_group_ingress_rule" "postgres" {
-  for_each = toset(var.allowed_security_group_ids)
+  for_each = var.allowed_security_group_ids
 
   security_group_id            = aws_security_group.this.id
   referenced_security_group_id = each.value
   ip_protocol                  = "tcp"
   from_port                    = 5432
   to_port                      = 5432
-  description                  = "Postgres from ${each.value}"
+  description                  = "Postgres from ${each.key}"
 }
 
 resource "aws_db_instance" "this" {

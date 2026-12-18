@@ -200,8 +200,12 @@ the `prevent_destroy` line in `bootstrap/main.tf`, then `terraform destroy` in `
 cd infra/terraform
 terraform fmt -recursive -check
 (cd bootstrap && terraform init -backend=false && terraform validate)
-(cd envs/dev  && terraform init -backend=false && terraform validate)
+(cd envs/dev  && terraform init -backend=false && terraform validate && terraform test)
 ```
+
+`validate` only checks syntax. `terraform test` runs `envs/dev/tests/plan.tftest.hcl`: a real
+`plan` against a mocked AWS provider. It catches plan-time errors such as a `count` or
+`for_each` that depends on an ID AWS hasn't created yet ("Invalid count argument").
 
 `.terraform.lock.hcl` is committed in each root module. It pins exact provider versions and
 checksums, the same idea as `uv.lock`, for macOS and Linux (CI). Upgrade on purpose with

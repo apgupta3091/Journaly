@@ -63,6 +63,7 @@ module "alb" {
   vpc_cidr_block    = module.network.vpc_cidr_block
   public_subnet_ids = module.network.public_subnet_ids
   # null until you set domain_name (see https.tf): the ALB then serves plain HTTP only.
+  enable_https    = local.https_enabled
   certificate_arn = local.https_enabled ? aws_acm_certificate_validation.api[0].certificate_arn : null
 }
 
@@ -98,7 +99,7 @@ module "database" {
   name                       = local.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  allowed_security_group_ids = [module.api.security_group_id]
+  allowed_security_group_ids = { api = module.api.security_group_id }
   instance_class             = var.db_instance_class
 
   # Dev is disposable: allow `terraform destroy` without a final snapshot. Flip all three

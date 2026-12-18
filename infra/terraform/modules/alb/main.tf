@@ -3,7 +3,9 @@
 # Tasks come and go (deploys, crashes); the ALB's DNS name stays the same.
 
 locals {
-  https_enabled = var.certificate_arn != null
+  # A plain bool, not "certificate_arn != null": a freshly created certificate's ARN is
+  # unknown at plan time, and count can't depend on an unknown value.
+  https_enabled = var.enable_https
 }
 
 resource "aws_security_group" "this" {
@@ -117,6 +119,13 @@ resource "aws_lb_listener" "https" {
   certificate_arn   = var.certificate_arn
   # AWS's recommended policy: TLS 1.3, with TLS 1.2 for older clients, no weak ciphers.
   ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+
+  lifecycle {
+    precondition {
+      condition     = var.certificate_arn != null
+      error_message = "enable_https is true but certificate_arn is not set."
+    }
+  }
 
   default_action {
     type             = "forward"
