@@ -25,8 +25,8 @@ export class ApiError extends Error {
  *
  * TODO(PR 11 / sign-in PR): replace with Amplify Auth's Cognito session, e.g.
  * `(await fetchAuthSession()).tokens?.accessToken?.toString()`. The backend verifies
- * Cognito *access* tokens (not ID tokens). Until then requests go out unauthenticated,
- * which is fine for `/health`.
+ * Cognito *access* tokens (not ID tokens). Until then, dev builds plug in a fake token
+ * (see src/auth/dev-auth.ts) and release builds send no token at all.
  */
 type AccessTokenProvider = () => Promise<string | null>;
 let getAccessToken: AccessTokenProvider = async () => null;
@@ -39,6 +39,9 @@ export function setAccessTokenProvider(provider: AccessTokenProvider): void {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
+  if (init.body !== undefined) {
+    headers.set('Content-Type', 'application/json');
+  }
 
   const token = await getAccessToken();
   if (token) {
@@ -65,9 +68,100 @@ export function getHealth(): Promise<HealthResponse> {
   return request<HealthResponse>('/health');
 }
 
-// TODO(upload PR, needs backend PR 7): add the upload flow:
-//   1. POST /api/v1/entries                      -> create the entry, get its id
-//   2. POST /api/v1/entries/{id}/upload-url      -> presigned S3 URL
-//   3. PUT the local .m4a file straight to S3 (not through the API, so large audio
-//      never passes through our containers)
-// Requires Cognito sign-in (PR 11) because entry routes are user-scoped.
+// ---------------------------------------------------------------------------------------
+// Entries. These types mirror backend/app/schemas/entry.py and app/models/entry.py by
+// hand; keep them in sync. (Generating them from /openapi.json is an option once the API
+// grows.) JSON has no date type, so `date`/`datetime` fields arrive as ISO strings.
+// ---------------------------------------------------------------------------------------
+
+/** Mirrors `EntryStatus`. The audio path is pending_upload -> uploaded -> transcribing -> ... */
+export type EntryStatus =
+  | 'pending_upload'
+  | 'uploaded'
+  | 'transcribing'
+  | 'transcribed'
+  | 'analyzed'
+  | 'failed';
+
+/** Mirrors `EntrySource`. */
+export type EntrySource = 'audio' | 'text';
+
+/** Mirrors `EntryResponse`. */
+export type EntryResponse = {
+  id: string;
+  entry_date: string; // "YYYY-MM-DD", the user's local day as decided by the server
+  source: EntrySource;
+  status: EntryStatus;
+  transcript: string | null;
+  duration_seconds: number | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Mirrors `EntryListItem`: a short preview instead of the full transcript. */
+export type EntryListItem = {
+  id: string;
+  entry_date: string;
+  source: EntrySource;
+  status: EntryStatus;
+  preview: string | null;
+  duration_seconds: number | null;
+  created_at: string;
+};
+
+/** Mirrors `EntryPage`. `next_cursor` is opaque: pass it back as-is, null = last page. */
+export type EntryPage = {
+  items: EntryListItem[];
+  next_cursor: string | null;
+};
+
+/** Mirrors `AudioContentType`: the formats the backend will presign. */
+export type AudioContentType = 'audio/mp4' | 'audio/x-m4a' | 'audio/mpeg' | 'audio/wav' | 'audio/webm';
+
+/** Mirrors `UploadUrlResponse`. */
+export type UploadUrlResponse = {
+  url: string;
+  method: 'PUT';
+  // Must be sent exactly: Content-Type is part of the S3 signature.
+  headers: Record<string, string>;
+  expires_at: string;
+};
+
+/**
+ * Step 1 of an audio entry. No entry_date: the server picks "today" in the user's
+ * timezone rather than trusting the phone's clock.
+ */
+export function createAudioEntry(): Promise<EntryResponse> {
+  return request<EntryResponse>('/api/v1/entries', {
+    method: 'POST',
+    body: JSON.stringify({ source: 'audio' }),
+  });
+}
+
+/** Step 2: a short-lived presigned S3 URL. Safe to call again while still pending_upload. */
+export function createUploadUrl(
+  entryId: string,
+  contentType: AudioContentType,
+): Promise<UploadUrlResponse> {
+  return request<UploadUrlResponse>(`/api/v1/entries/${entryId}/upload-url`, {
+    method: 'POST',
+    body: JSON.stringify({ content_type: contentType }),
+  });
+}
+
+/**
+ * Step 4 (step 3 is the S3 PUT itself, see upload.ts): the backend checks the object
+ * really is in S3, then moves the entry to `uploaded`. Idempotent, so retrying is safe.
+ */
+export function completeUpload(entryId: string): Promise<EntryResponse> {
+  return request<EntryResponse>(`/api/v1/entries/${entryId}/upload-complete`, {
+    method: 'POST',
+  });
+}
+
+/** Newest first, one page at a time (cursor pagination, see backend services/entries.py). */
+export function listEntries(cursor: string | null, limit = 20): Promise<EntryPage> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (cursor) params.set('cursor', cursor);
+  return request<EntryPage>(`/api/v1/entries?${params.toString()}`);
+}

@@ -4,6 +4,11 @@ import { StatusBar } from 'expo-status-bar';
 import type { ComponentProps } from 'react';
 import type { ColorValue } from 'react-native';
 
+import { installDevAuth } from '@/auth/dev-auth';
+
+// Runs once when the app loads, before any screen makes a request. No-op in release builds.
+installDevAuth();
+
 /**
  * Root layout. With Expo Router every file in src/app is a route; this file decides how
  * they are arranged: a bottom tab bar with Record (index.tsx) and Entries (entries.tsx).

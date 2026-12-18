@@ -6,6 +6,7 @@ import {
   MAX_RECORDING_SECONDS,
   useJournalRecorder,
 } from '@/hooks/use-journal-recorder';
+import { useEntryUpload, type UploadPhase } from '@/hooks/use-entry-upload';
 import { useMicPermission } from '@/hooks/use-mic-permission';
 
 /** Record tab: the core of the app. Talk, stop, listen back. */
@@ -83,9 +84,46 @@ function Recorder() {
         />
       )}
 
-      {/* TODO(upload PR): "Save entry" button that uploads lastRecordingUri. */}
+      {/* key: a new recording remounts the section, which resets its upload state. */}
+      {lastRecordingUri && !isRecording && (
+        <UploadSection key={lastRecordingUri} fileUri={lastRecordingUri} />
+      )}
       {error && <Text style={styles.error}>{error}</Text>}
     </View>
+  );
+}
+
+const PHASE_LABELS: Record<UploadPhase, string> = {
+  idle: '',
+  creating: 'Creating entry...',
+  uploading: 'Uploading audio...',
+  confirming: 'Confirming upload...',
+  done: 'Saved. It will appear in Entries.',
+  error: '',
+};
+
+function UploadSection({ fileUri }: { fileUri: string }) {
+  const { phase, busy, error, upload } = useEntryUpload(fileUri);
+
+  if (busy) {
+    return (
+      <View style={styles.uploadStatus}>
+        <ActivityIndicator />
+        <Text style={styles.body}>{PHASE_LABELS[phase]}</Text>
+      </View>
+    );
+  }
+  if (phase === 'done') {
+    return <Text style={styles.body}>{PHASE_LABELS.done}</Text>;
+  }
+  return (
+    <>
+      <Button
+        label={phase === 'error' ? 'Retry upload' : 'Save entry'}
+        onPress={() => void upload()}
+      />
+      {error && <Text style={styles.error}>{error}</Text>}
+    </>
   );
 }
 
@@ -114,6 +152,7 @@ const styles = StyleSheet.create({
   body: { fontSize: 16, color: '#666', textAlign: 'center' },
   timer: { fontSize: 64, fontWeight: '200', fontVariant: ['tabular-nums'] },
   error: { color: '#c62828', textAlign: 'center' },
+  uploadStatus: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   button: { minWidth: 220, paddingVertical: 14, borderRadius: 999, alignItems: 'center' },
   primary: { backgroundColor: '#208AEF' },
   danger: { backgroundColor: '#c62828' },

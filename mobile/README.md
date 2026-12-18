@@ -11,10 +11,13 @@ heavy lifting (transcription, insights, recaps). This app stays deliberately sma
 ```
 src/app/_layout.tsx               bottom tabs: Record + Entries
 src/app/index.tsx                 Record screen (mic permission, record/stop, timer, playback)
-src/app/entries.tsx               Entries placeholder + API health check
+src/app/entries.tsx               Entries list (GET /api/v1/entries, pull-to-refresh, load more)
 src/hooks/use-journal-recorder.ts recording logic, speech preset, 10-minute cap
 src/hooks/use-mic-permission.ts   microphone permission state
-src/api/client.ts                 typed fetch client (EXPO_PUBLIC_API_URL, auth-header hook)
+src/hooks/use-entry-upload.ts     create entry -> presigned URL -> S3 PUT -> upload-complete
+src/api/client.ts                 typed fetch client + entry types mirroring backend schemas
+src/api/upload.ts                 streams the .m4a to S3 with expo-file-system's File.upload
+src/auth/dev-auth.ts              DEV ONLY fake token (EXPO_PUBLIC_DEV_USER) until Cognito
 ```
 
 ## Run it
@@ -40,8 +43,8 @@ and point the app at your computer's LAN IP:
 EXPO_PUBLIC_API_URL=http://192.168.1.23:8000   # `ipconfig getifaddr en0` on macOS
 ```
 
-The phone and computer must be on the same Wi-Fi. The Entries tab shows whether the API
-is reachable. Restart `npx expo start` after changing `.env`, because values are inlined
+The phone and computer must be on the same Wi-Fi. If the API is unreachable, the Entries
+tab says so. Restart `npx expo start` after changing `.env`, because values are inlined
 at bundle time.
 
 ## Environment variables
@@ -49,6 +52,7 @@ at bundle time.
 | Name | Purpose |
 | --- | --- |
 | `EXPO_PUBLIC_API_URL` | Base URL of the FastAPI backend. Defaults to `http://localhost:8000`. |
+| `EXPO_PUBLIC_DEV_USER` | **Dev builds only.** Sent as the bearer token, e.g. `alice`. Works only against a backend in fake auth mode. |
 
 `EXPO_PUBLIC_*` values are compiled into the JS bundle and are readable by anyone, so
 never put secrets in them.
@@ -68,10 +72,34 @@ npx expo-doctor     # SDK/dependency sanity checks
   recording before it is uploaded.
 - Hard cap of 10 minutes, enforced natively via `record({ forDuration })`.
 
+## Dev auth (until Cognito)
+
+Entry routes are per-user, so every request needs a token. Real sign-in (Cognito) arrives
+after infra PR 11. Until then, dev builds send `EXPO_PUBLIC_DEV_USER` as the token. A
+backend running `JOURNALY_AUTH_MODE=fake` (the `make up` default) treats the token as the
+user id, so `alice` behaves like `curl -H "Authorization: Bearer alice"`. Release builds
+skip this entirely (`__DEV__` is false), and a real backend rejects the token with 401.
+
+## Upload flow
+
+After a recording, **Save entry** runs four steps (`src/hooks/use-entry-upload.ts`):
+
+1. `POST /api/v1/entries` with `{"source": "audio"}`: the entry starts as `pending_upload`.
+2. `POST /api/v1/entries/{id}/upload-url`: a short-lived presigned S3 URL plus the headers to send.
+3. `PUT` the `.m4a` straight to S3 with exactly those headers. Content-Type is part of the
+   signature, so it must match. The audio never passes through our API.
+4. `POST /api/v1/entries/{id}/upload-complete`: the API checks S3 and moves the entry to `uploaded`.
+
+If a step fails, **Retry upload** reuses the same entry and asks for a fresh URL, because
+the old one may have expired. Locally, uploads need the API configured with an S3 bucket
+(`JOURNALY_AUDIO_BUCKET`). Without one, step 2 returns 503. With LocalStack, the
+presigned URL points at `JOURNALY_S3_ENDPOINT_URL`, so a physical phone can only reach it
+if that is your LAN IP rather than `localhost`.
+
 ## What's next
 
 1. **Sign-in:** Cognito via Amplify Auth (after infra PR 11). Plug the access token into
-   `setAccessTokenProvider` in `src/api/client.ts`.
-2. **Upload:** create entry, then `POST /api/v1/entries/{id}/upload-url` (backend PR 7), then
-   `PUT` the `.m4a` directly to S3.
-3. **Entries list:** replace the placeholder with `GET /api/v1/entries`.
+   `setAccessTokenProvider` in `src/api/client.ts` and delete `src/auth/dev-auth.ts`.
+2. **Entry detail:** tap a row to see the transcript and insights.
+3. **Housekeeping:** delete the local `.m4a` after a confirmed upload, and resume uploads
+   that were interrupted when the app closed.
