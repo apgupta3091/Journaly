@@ -1,3 +1,11 @@
 # Optional overrides. Copy to terraform.tfvars (gitignored); Terraform loads it automatically.
 # region             = "us-east-1"
 # enable_nat_gateway = true
+
+# Run the API once an image is pushed and PR 11's bucket/Cognito values exist:
+# api_image_tag     = "<git-sha>"
+# api_desired_count = 1
+
+# HTTPS: requires a Route 53 hosted zone you own.
+# domain_name     = "api.example.com"
+# route53_zone_id = "Z0123456789ABCDEFGHIJ"

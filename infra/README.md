@@ -5,6 +5,9 @@ terraform/
   bootstrap/        one-time: the S3 bucket that holds all other Terraform state (local state)
   modules/network/  VPC, public + private subnets in 2 AZs, IGW, optional NAT, S3 endpoint
   modules/ecr/      private Docker registry for the shared API/worker image
+  modules/alb/      public load balancer: HTTP, or HTTPS + HTTP->HTTPS redirect with a cert
+  modules/ecs_service/  Fargate cluster, task definition, service, IAM roles, log group
+  modules/database/ RDS Postgres 17, password generated into Secrets Manager
   envs/dev/         the dev environment: wires the modules together, state stored in S3
 ```
 
@@ -73,8 +76,79 @@ terraform init -backend-config=backend.hcl
 ```bash
 terraform plan -out=tfplan    # always read the plan before applying
 terraform apply tfplan
-terraform output              # vpc_id, subnet ids, ecr_repository_url
+terraform output              # vpc_id, subnet ids, ecr_repository_url, api_url, ...
 ```
+
+The first apply takes ~10 minutes, mostly RDS. `api_desired_count` defaults to `0`, so no
+task runs yet: there's no image in ECR and the app can't start until the pieces below exist.
+
+## 4. Run the API (after PR 11 and the DATABASE_URL follow-up)
+
+```bash
+# push an image (PR 10 automates this, tagged with the git SHA)
+aws ecr get-login-password | docker login --username AWS --password-stdin <registry>
+docker build -t <ecr_repository_url>:<sha> backend && docker push <ecr_repository_url>:<sha>
+
+# terraform.tfvars: api_image_tag = "<sha>", api_desired_count = 1, plus the PR 11 values
+terraform apply
+curl "$(terraform output -raw api_url)/health"
+aws logs tail "$(terraform output -raw api_log_group)" --follow
+```
+
+## How requests flow (PR 9)
+
+```
+internet -> ALB (public subnets, SG: 80/443 from anywhere)
+         -> ECS Fargate task :8000 (SG: only from the ALB's SG)
+         -> RDS Postgres :5432 (private subnets, SG: only from the task SG)
+```
+
+Security groups reference each other instead of IP ranges, so each hop admits exactly the
+previous one no matter which IPs tasks get.
+
+**Two IAM roles per task.** The *execution role* is used by ECS itself to pull the image,
+write logs, and read the DB secret it injects. The *task role* is what the Python code runs
+as (boto3 finds it automatically). It starts empty; S3/Bedrock permissions get attached as
+those resources arrive. Separate roles mean the app can't do the agent's job and vice versa.
+
+**The DB password never touches Terraform.** `manage_master_user_password = true` makes RDS
+generate the password and keep it in Secrets Manager. The task definition only holds the
+secret's ARN, and ECS fetches the value when a task starts. Setting `password = ...` would
+store it in plain text in the state file.
+
+**Where tasks run.** NAT is off by default, so tasks run in the *public* subnets with a
+public IP. That's how they reach ECR, CloudWatch, and Secrets Manager. Their security group
+still only admits the ALB. Set `enable_nat_gateway = true` to move them into the private
+subnets (+~$32/month). RDS is private either way.
+
+**HTTPS is optional.** ACM certificates are free, but AWS only issues one for a domain you
+prove you own (here via a DNS record in a Route 53 hosted zone). Without `domain_name` the
+ALB serves plain HTTP. That's enough for a first apply and a `/health` check, but never send
+real tokens or audio over it. With `domain_name` + `route53_zone_id` set, Terraform creates
+the cert, validates it, points `domain_name` at the ALB, and redirects HTTP to HTTPS.
+
+### TODO for a later backend PR: assembling the database URL
+
+The app reads one `JOURNALY_DATABASE_URL` and refuses to start in dev without it. RDS gives
+us the parts instead, so the task receives:
+
+| Env var | Source |
+| --- | --- |
+| `JOURNALY_DB_HOST`, `JOURNALY_DB_PORT`, `JOURNALY_DB_NAME` | plain env (Terraform outputs) |
+| `JOURNALY_DB_USER`, `JOURNALY_DB_PASSWORD` | Secrets Manager, JSON keys of the RDS secret |
+
+The backend follow-up should build the URL in `Settings` when those are set, using
+SQLAlchemy's `URL.create(...)`. It escapes special characters in the generated password.
+Gluing it together in a shell `CMD` would break on characters like `:`, `#` or `%`.
+Two more things for that PR:
+- Require TLS to RDS (`ssl="require"` for asyncpg, or verify-full with the RDS CA bundle).
+  Postgres 17 on RDS already rejects non-TLS connections (`rds.force_ssl = 1`).
+- RDS rotates the managed password every 7 days. Running tasks keep the old value in their
+  env until they restart. Either force a new ECS deployment after rotation, or have the app
+  read the secret at runtime.
+
+Also deferred: running `alembic upgrade head` as a one-off ECS task (the CD pipeline, PR 10),
+and the audio bucket and Cognito pool (PR 11, placeholders in `variables.tf` today).
 
 Optional overrides go in `terraform.tfvars` (copy from `terraform.tfvars.example`).
 
@@ -85,12 +159,21 @@ Optional overrides go in `terraform.tfvars` (copy from `terraform.tfvars.example
 | VPC, subnets, route tables, IGW, S3 gateway endpoint | free |
 | State bucket (KBs of state) | ~$0.01 |
 | ECR storage ($0.10/GB-month; the image is ~0.1–0.2 GB, up to 30 kept) | ~$0.10–$1 |
-| **Total idle** | **~$1/month or less** |
+| RDS db.t4g.micro single-AZ + 20 GB gp3 (+ backups up to DB size: free) | ~$14 |
+| RDS-managed secret in Secrets Manager | ~$0.40 |
+| ALB ($0.0225/h + LCUs) + its 2 public IPv4s | ~$17 + ~$7 |
+| ECS cluster, log group (14-day retention, small volume) | ~free |
+| **Total with `api_desired_count = 0`** | **~$40/month** |
+| Each running API task (0.25 vCPU / 0.5 GB x86, 24/7) + its public IP | +~$9 + ~$3.60 |
 | NAT gateway, if `enable_nat_gateway = true` | +~$32 plus $0.045/GB processed |
+
+The ALB and RDS bill by the hour whether or not anything runs, so `terraform destroy` dev
+when you're away for a while. Free-tier credits on new accounts may cover some of this.
+For prod, you'd pay for: `multi_az = true` (2x RDS), NAT or VPC endpoints, 2+ tasks.
 
 **The NAT decision.** Private subnets have no internet route by default. RDS doesn't need one.
 ECS tasks and Lambdas do need to reach ECR, CloudWatch Logs, Bedrock, and Cognito. There are
-three ways to give them that, and PR 9 picks one:
+three ways to give them that. PR 9 uses option 3 by default and option 1 when NAT is enabled:
 1. A NAT gateway: simplest, ~$32/month.
 2. Interface VPC endpoints for each service: ~$7/month per service per AZ, and that adds up fast.
 3. In dev only, run tasks in public subnets with a public IP: free, a bit less locked down.
@@ -105,7 +188,7 @@ before you apply anything.
 
 ```bash
 cd infra/terraform/envs/dev
-terraform destroy             # removes VPC + ECR (force_delete is on in dev, images go too)
+terraform destroy             # removes everything in dev, including RDS with no final snapshot
 ```
 
 The state bucket stays on purpose. To really remove it: empty all object versions, delete
