@@ -1,0 +1,3 @@
+# Optional overrides. Copy to terraform.tfvars (gitignored); Terraform loads it automatically.
+# region             = "us-east-1"
+# enable_nat_gateway = true
