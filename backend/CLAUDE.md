@@ -24,6 +24,13 @@ CI runs `uv sync --locked`). Ruff (line length 100) and **mypy strict** must pas
 - `app/storage/audio.py`: the only module that calls boto3. `AudioStorage` presigns S3 PUT
   URLs and checks uploads. Blocking S3 calls run via `asyncio.to_thread`. Routes get it via
   `Depends(get_audio_storage)`; S3 failures raise `StorageUnavailableError` and become 503.
+- `app/workers/`: queue workers. Lambda (`lambda_handler.handler`) and `make worker`
+  (`local.py`) both run `processing.process_batch` with the registry in `handlers.py`.
+  - New message type: a `WorkerMessage` subclass in `messages.py` (literal `type` and
+    `version`, IDs only, never journal text) plus an `@registry.register` handler.
+  - Handlers run inside the caller's transaction and must not commit. Duplicates are skipped
+    via `processed_messages`; failures are reported per message (`batchItemFailures`).
+  - `sqs.py` is the only module that calls boto3 for SQS (as `storage/audio.py` is for S3).
 - `app/schemas/`: Pydantic request/response models. Never return ORM objects directly, and
   never expose `cognito_sub`.
 - `app/models/`: SQLAlchemy models. Import every new model in `app/models/__init__.py`.

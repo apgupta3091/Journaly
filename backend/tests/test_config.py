@@ -11,6 +11,7 @@ def _cognito_configured(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("JOURNALY_AUDIO_BUCKET", "journaly-audio-test")
     monkeypatch.delenv("JOURNALY_S3_ENDPOINT_URL", raising=False)
+    monkeypatch.delenv("JOURNALY_SQS_ENDPOINT_URL", raising=False)
 
 
 def test_settings_read_prefixed_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,3 +170,24 @@ def test_upload_url_expiry_is_bounded(monkeypatch: pytest.MonkeyPatch, seconds: 
 
     with pytest.raises(ValueError):
         Settings(_env_file=None)
+
+
+# ---------------------------------------------------------------- worker settings
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+def test_sqs_endpoint_override_refused_when_deployed(
+    monkeypatch: pytest.MonkeyPatch, environment: str
+) -> None:
+    monkeypatch.setenv("JOURNALY_ENVIRONMENT", environment)
+    monkeypatch.setenv("JOURNALY_DATABASE_URL", DEPLOYED_DB)
+    monkeypatch.setenv("JOURNALY_SQS_ENDPOINT_URL", "http://evil.example.com")
+
+    with pytest.raises(ValueError, match="JOURNALY_SQS_ENDPOINT_URL is not allowed"):
+        Settings(_env_file=None)
+
+
+def test_sqs_endpoint_override_allowed_locally(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JOURNALY_SQS_ENDPOINT_URL", "http://localhost:4566")
+
+    assert Settings(_env_file=None).sqs_endpoint_url == "http://localhost:4566"

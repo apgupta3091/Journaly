@@ -50,3 +50,7 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 # Exec form (a JSON list) makes uvicorn PID 1, so it receives SIGTERM directly and shuts
 # down gracefully when ECS stops the task.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# The Lambda workers reuse this same image (one build, one set of dependencies) and only
+# override the command to point at app.workers.lambda_handler.handler. PR 13 adds the
+# Lambda runtime interface client and that override alongside the Terraform for the queue.
+

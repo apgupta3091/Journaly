@@ -23,8 +23,8 @@ dev = [
     "mypy>=1.13",
     "pre-commit>=4.0",
     "pytest-asyncio>=1.5.0",
-    "moto[s3]>=5.2.7",
-    "boto3-stubs[s3]>=1.45.1",
+    "moto[s3,sqs]>=5.2.7",
+    "boto3-stubs[s3,sqs]>=1.45.1",
 ]
 
 [tool.uv]

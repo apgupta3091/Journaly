@@ -6,7 +6,7 @@ BACKEND := cd backend &&
 # set JOURNALY_AUTH_MODE yourself. The app refuses fake auth in dev/prod regardless.
 export JOURNALY_AUTH_MODE ?= fake
 
-.PHONY: help install lint format typecheck test check run migrate revision up down logs build clean
+.PHONY: help install lint format typecheck test check run worker migrate revision up down logs build clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
@@ -31,6 +31,9 @@ check: lint typecheck test ## Run everything CI runs
 
 run: ## Run the API locally with auto-reload (no Docker)
 	$(BACKEND) uv run uvicorn app.main:app --reload
+
+worker: ## Run the queue worker locally (needs JOURNALY_WORKER_QUEUE_URL; Ctrl-C to stop)
+	$(BACKEND) uv run python -m app.workers.local
 
 # ---- Database migrations (against Postgres on localhost) ----
 migrate: ## Apply all pending migrations
