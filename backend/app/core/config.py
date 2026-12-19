@@ -108,6 +108,19 @@ class Settings(BaseSettings):
     # Point SQS calls at LocalStack (e.g. http://localhost:4566). Local/test only.
     sqs_endpoint_url: str | None = None
 
+    # --- Claude on Amazon Bedrock (PR 14) ---
+    # Per-task models and effort live in code (app/ai/tasks.py), where they're reviewed with
+    # the prompts they serve. These settings only cover what differs per deployment. AWS
+    # credentials are not settings here either: the SDK signs requests with the task role.
+    # Region of the Bedrock endpoint. Unset = aws_region.
+    bedrock_region: str | None = None
+    # Force every task onto one model, e.g. to try a cheaper one in dev. Bedrock IDs carry an
+    # "anthropic." prefix; a first-party ID ("claude-...") would be rejected with a 400.
+    llm_model_override: str | None = Field(default=None, pattern=r"^anthropic\.[a-z0-9.-]+$")
+    # Seconds per attempt. The SDK retries connection errors, 429s and 5xx by itself.
+    llm_timeout_seconds: float = Field(default=120, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
+
     @model_validator(mode="after")
     def _check_auth_config(self) -> Self:
         if self.auth_mode == AuthMode.FAKE:
