@@ -84,6 +84,12 @@ class Settings(BaseSettings):
     # while stopping someone from parking huge files in our bucket.
     audio_max_upload_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
 
+    # Background work (SQS). The queue `make worker` long-polls locally. On AWS, Lambda reads
+    # the queue itself and hands us the messages, so the worker never needs this URL there.
+    worker_queue_url: str | None = None
+    # Point SQS calls at LocalStack (e.g. http://localhost:4566). Local/test only.
+    sqs_endpoint_url: str | None = None
+
     @model_validator(mode="after")
     def _check_auth_config(self) -> Self:
         if self.auth_mode == AuthMode.FAKE:
@@ -136,6 +142,17 @@ class Settings(BaseSettings):
         if deployed and self.s3_endpoint_url:
             raise ValueError(
                 f"JOURNALY_S3_ENDPOINT_URL is not allowed when environment is {self.environment}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_queue_config(self) -> Self:
+        # Same reasoning as the S3 override: queue messages (and our signed requests) would go
+        # to whatever host this names, so on AWS it can only be a mistake or tampering.
+        deployed = self.environment in (Environment.DEV, Environment.PROD)
+        if deployed and self.sqs_endpoint_url:
+            raise ValueError(
+                f"JOURNALY_SQS_ENDPOINT_URL is not allowed when environment is {self.environment}"
             )
         return self
 

@@ -5,8 +5,8 @@ through our API. A 10-minute recording is several megabytes; sending it via ECS 
 API workers and cost bandwidth twice. The API signs a short-lived URL that allows exactly one
 operation (PUT to one key, with one content type), and S3 checks that signature itself.
 
-This module is the only place that talks to boto3, so the rest of the app (and the tests)
-deal with a small interface instead of the whole S3 API.
+This module is the only place that talks to S3 (app/workers/sqs.py does the same for SQS),
+so the rest of the app (and the tests) deal with a small interface instead of the whole S3 API.
 """
 
 import asyncio
