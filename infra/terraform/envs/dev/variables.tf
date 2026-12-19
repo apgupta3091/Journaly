@@ -54,24 +54,12 @@ variable "db_instance_class" {
   default     = "db.t4g.micro"
 }
 
-# --- Placeholders filled by PR 11 (S3 audio bucket, Cognito) ---
+# --- Audio bucket (PR 11) ---
 
-variable "audio_bucket_name" {
-  description = "S3 bucket for audio uploads (JOURNALY_AUDIO_BUCKET). Created in PR 11."
-  type        = string
-  default     = null
-}
-
-variable "cognito_user_pool_id" {
-  description = "Cognito user pool ID, e.g. us-east-1_AbC123. Created in PR 11."
-  type        = string
-  default     = null
-}
-
-variable "cognito_app_client_id" {
-  description = "Cognito app client ID. Created in PR 11."
-  type        = string
-  default     = null
+variable "audio_cors_allowed_origins" {
+  description = "Web origins that may PUT audio to presigned URLs. Native iOS/Android uploads don't use CORS; this is for the Expo web dev server."
+  type        = list(string)
+  default     = ["http://localhost:8081"]
 }
 
 # --- HTTPS (optional) ---
