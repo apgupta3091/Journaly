@@ -42,8 +42,8 @@ locals {
       JOURNALY_ENVIRONMENT = var.env
       JOURNALY_LOG_LEVEL   = "INFO"
       JOURNALY_AWS_REGION  = var.region
-      # Database location. The credentials come from Secrets Manager (below). The app
-      # doesn't assemble a URL from these parts yet; see infra/README.md.
+      # Database location. The credentials come from Secrets Manager (below), and the app
+      # builds its URL from all of these parts (see infra/README.md).
       JOURNALY_DB_HOST = module.database.address
       JOURNALY_DB_PORT = tostring(module.database.port)
       JOURNALY_DB_NAME = module.database.db_name

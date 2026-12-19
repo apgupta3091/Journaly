@@ -10,8 +10,9 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 
 
 class Environment(StrEnum):
@@ -39,6 +40,10 @@ class Settings(BaseSettings):
         env_prefix="JOURNALY_",
         env_file=".env",
         extra="ignore",
+        # A validation error's message normally echoes the input values ("input_value=...").
+        # Ours include DB passwords (and URLs containing them), and a failed start prints that
+        # message straight into the container logs.
+        hide_input_in_errors=True,
     )
 
     app_name: str = "Journaly API"
@@ -47,8 +52,21 @@ class Settings(BaseSettings):
     api_prefix: str = "/api/v1"
 
     # SQLAlchemy URL. "+asyncpg" picks the async driver. The default matches docker-compose
-    # (Postgres published on localhost); in AWS it comes from Secrets Manager.
-    database_url: str = LOCAL_DATABASE_URL
+    # (Postgres published on localhost). On AWS it is built from the JOURNALY_DB_* parts below.
+    # repr=False: it usually contains the password, so keep it out of repr(settings).
+    database_url: str = Field(default=LOCAL_DATABASE_URL, repr=False)
+
+    # Database URL parts. ECS injects these instead of a ready-made URL: RDS keeps the
+    # generated user/password in Secrets Manager, and ECS can only copy a secret's JSON keys
+    # into separate env vars (it can't template them into one string). When they're set and
+    # JOURNALY_DATABASE_URL isn't, `_assemble_database_url` builds database_url from them.
+    # SecretStr shows "**********" in repr/logs; call .get_secret_value() to read it.
+    db_host: str | None = None
+    db_port: int = Field(default=5432, ge=1, le=65535)
+    db_name: str | None = None
+    db_user: str | None = None
+    db_password: SecretStr | None = None
+
     # Per process: up to pool_size + max_overflow connections. Size RDS max_connections
     # against (this total) x (number of ECS tasks).
     database_pool_size: int = Field(default=5, ge=1)
@@ -118,6 +136,48 @@ class Settings(BaseSettings):
     def cognito_jwks_url(self) -> str:
         return f"{self.cognito_issuer}/.well-known/jwks.json"
 
+    # Must stay defined BEFORE _require_real_database_outside_local: "after" validators run
+    # in definition order, and that guard has to see the assembled URL.
+    @model_validator(mode="after")
+    def _assemble_database_url(self) -> Self:
+        parts = {
+            "JOURNALY_DB_HOST": self.db_host,
+            "JOURNALY_DB_NAME": self.db_name,
+            "JOURNALY_DB_USER": self.db_user,
+            "JOURNALY_DB_PASSWORD": self.db_password,
+        }
+        # An explicitly set URL wins (it's in model_fields_set even when it came from an env
+        # var), so local .env files and the test suite keep working unchanged.
+        if "database_url" in self.model_fields_set or not any(parts.values()):
+            return self
+        # Half a config (say the secret failed to inject) should stop startup with a clear
+        # message, not fall back to the local default. Only names are reported, never values.
+        missing = [name for name, value in parts.items() if not value]
+        if missing:
+            raise ValueError(f"Incomplete database settings, missing: {', '.join(missing)}")
+        assert self.db_password is not None  # for mypy; checked just above
+
+        # TLS: Postgres 17 on RDS refuses unencrypted connections (rds.force_ssl=1), and the
+        # traffic carries journal text. ssl=require encrypts without checking the server
+        # certificate; verify-full would also need the RDS CA bundle baked into the image,
+        # which is a later hardening step. Local/test Postgres in Docker has no TLS, so only
+        # deployed environments ask for it. The option rides in the URL (asyncpg receives URL
+        # query params as connect() arguments), so the app engine and Alembic both get it.
+        deployed = self.environment in (Environment.DEV, Environment.PROD)
+        # URL.create percent-escapes each part. RDS-generated passwords can contain "@", "/",
+        # ":" or "%", which would corrupt a URL glued together with an f-string.
+        url = URL.create(
+            drivername="postgresql+asyncpg",
+            username=self.db_user,
+            password=self.db_password.get_secret_value(),
+            host=self.db_host,
+            port=self.db_port,
+            database=self.db_name,
+            query={"ssl": "require"} if deployed else {},
+        )
+        self.database_url = url.render_as_string(hide_password=False)
+        return self
+
     @model_validator(mode="after")
     def _require_real_database_outside_local(self) -> Self:
         # On AWS, a missing JOURNALY_DATABASE_URL should stop the container at startup, not
@@ -126,6 +186,7 @@ class Settings(BaseSettings):
         if deployed and self.database_url == LOCAL_DATABASE_URL:
             raise ValueError(
                 f"JOURNALY_DATABASE_URL must be set when environment is {self.environment}"
+                " (or JOURNALY_DB_HOST, _NAME, _USER and _PASSWORD)"
             )
         return self
 
