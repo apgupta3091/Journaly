@@ -191,3 +191,13 @@ def test_sqs_endpoint_override_allowed_locally(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("JOURNALY_SQS_ENDPOINT_URL", "http://localhost:4566")
 
     assert Settings(_env_file=None).sqs_endpoint_url == "http://localhost:4566"
+
+
+def test_llm_model_override_must_be_a_bedrock_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A first-party ID would only fail later, on the first call, with a 400 from Bedrock.
+    monkeypatch.setenv("JOURNALY_LLM_MODEL_OVERRIDE", "claude-opus-5-5")
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)
+
+    monkeypatch.setenv("JOURNALY_LLM_MODEL_OVERRIDE", "anthropic.claude-haiku-5-5")
+    assert Settings(_env_file=None).llm_model_override == "anthropic.claude-haiku-5-5"

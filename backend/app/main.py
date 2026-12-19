@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 import httpx2
 from fastapi import FastAPI
 
+from app.ai.client import build_llm_client
 from app.api.router import api_router
 from app.api.routes import health
 from app.auth.dependencies import build_token_verifier
@@ -31,12 +32,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # One S3 client per process: boto3 clients are thread-safe and pool connections, and
         # building one is slow enough (it loads API models) that per-request would hurt.
         app.state.audio_storage = build_audio_storage(settings)
+        # One Claude client per process, for the same reason (it pools HTTPS connections).
+        llm_client = build_llm_client(settings)
+        app.state.llm_client = llm_client
         # One HTTP client (its own connection pool) for fetching Cognito's signing keys.
         async with httpx2.AsyncClient(timeout=settings.jwks_fetch_timeout_seconds) as http:
             app.state.token_verifier = build_token_verifier(settings, http)
             yield
         # Shutdown: close pooled connections cleanly (ECS sends SIGTERM before stopping).
         await engine.dispose()
+        await llm_client.aclose()
 
     app = FastAPI(
         title=settings.app_name,
