@@ -18,6 +18,26 @@ output "ecr_repository_url" {
   value       = module.ecr.repository_url
 }
 
+output "audio_bucket_name" {
+  description = "S3 bucket for audio uploads (the API gets it as JOURNALY_AUDIO_BUCKET)."
+  value       = module.audio_bucket.bucket_name
+}
+
+output "cognito_user_pool_id" {
+  description = "Cognito user pool ID, for the mobile app's Amplify/Auth config."
+  value       = module.cognito.user_pool_id
+}
+
+output "cognito_app_client_id" {
+  description = "Public (secret-less) app client ID for the mobile app. Safe to ship in the app."
+  value       = module.cognito.app_client_id
+}
+
+output "cognito_issuer" {
+  description = "Token issuer (`iss`); the API fetches signing keys from <issuer>/.well-known/jwks.json."
+  value       = module.cognito.issuer
+}
+
 output "api_url" {
   description = "Base URL of the API (try <api_url>/health)."
   value       = local.https_enabled ? "https://${var.domain_name}" : "http://${module.alb.dns_name}"
@@ -44,7 +64,7 @@ output "api_log_group" {
 }
 
 output "api_task_role_name" {
-  description = "IAM role the API code runs as (later PRs attach S3/Bedrock access)."
+  description = "IAM role the API code runs as (S3 access attached in audio.tf)."
   value       = module.api.task_role_name
 }
 

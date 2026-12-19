@@ -47,10 +47,10 @@ locals {
       JOURNALY_DB_HOST = module.database.address
       JOURNALY_DB_PORT = tostring(module.database.port)
       JOURNALY_DB_NAME = module.database.db_name
-      # Placeholders until PR 11 creates the bucket and the Cognito user pool.
-      JOURNALY_AUDIO_BUCKET          = var.audio_bucket_name
-      JOURNALY_COGNITO_USER_POOL_ID  = var.cognito_user_pool_id
-      JOURNALY_COGNITO_APP_CLIENT_ID = var.cognito_app_client_id
+      # Audio bucket (audio.tf) and Cognito pool (auth.tf).
+      JOURNALY_AUDIO_BUCKET          = module.audio_bucket.bucket_name
+      JOURNALY_COGNITO_USER_POOL_ID  = module.cognito.user_pool_id
+      JOURNALY_COGNITO_APP_CLIENT_ID = module.cognito.app_client_id
     } : k => v if v != null && v != ""
   }
 }
@@ -75,7 +75,7 @@ module "api" {
   cpu    = var.api_cpu
   memory = var.api_memory
   # 0 by default: there's no image in ECR on the first apply, and the app can't start until
-  # PR 11 provides the audio bucket and Cognito pool. Raise it once those exist.
+  # it can build its database URL (see infra/README.md). Raise it once that lands.
   desired_count = var.api_desired_count
 
   vpc_id                = module.network.vpc_id

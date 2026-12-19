@@ -8,6 +8,8 @@ terraform/
   modules/alb/      public load balancer: HTTP, or HTTPS + HTTP->HTTPS redirect with a cert
   modules/ecs_service/  Fargate cluster, task definition, service, IAM roles, log group
   modules/database/ RDS Postgres 17, password generated into Secrets Manager
+  modules/cognito/  user pool (email sign-in) + the mobile app's public client
+  modules/audio_bucket/  private, encrypted, TLS-only S3 bucket for voice recordings
   envs/dev/         the dev environment: wires the modules together, state stored in S3
 ```
 
@@ -83,13 +85,14 @@ The first apply takes ~10 minutes, mostly RDS. `api_desired_count` defaults to `
 task runs yet: there's no image in ECR and the app can't start until the pieces below exist.
 
 ## 4. Run the API (after PR 11)
+## 4. Run the API (after the DATABASE_URL follow-up)
 
 ```bash
 # push an image (PR 10 automates this, tagged with the git SHA)
 aws ecr get-login-password | docker login --username AWS --password-stdin <registry>
 docker build -t <ecr_repository_url>:<sha> backend && docker push <ecr_repository_url>:<sha>
 
-# terraform.tfvars: api_image_tag = "<sha>", api_desired_count = 1, plus the PR 11 values
+# terraform.tfvars: api_image_tag = "<sha>", api_desired_count = 1
 terraform apply
 curl "$(terraform output -raw api_url)/health"
 aws logs tail "$(terraform output -raw api_log_group)" --follow
@@ -108,8 +111,8 @@ previous one no matter which IPs tasks get.
 
 **Two IAM roles per task.** The *execution role* is used by ECS itself to pull the image,
 write logs, and read the DB secret it injects. The *task role* is what the Python code runs
-as (boto3 finds it automatically). It starts empty; S3/Bedrock permissions get attached as
-those resources arrive. Separate roles mean the app can't do the agent's job and vice versa.
+as (boto3 finds it automatically). Each feature attaches only what it needs: `audio.tf` adds
+S3 access to the audio bucket, later PRs add Bedrock and friends. Separate roles mean the app can't do the agent's job and vice versa.
 
 **The DB password never touches Terraform.** `manage_master_user_password = true` makes RDS
 generate the password and keep it in Secrets Manager. The task definition only holds the
@@ -149,8 +152,49 @@ Still open: RDS rotates the managed password every 7 days. Running tasks keep th
 in their env until they restart. Either force a new ECS deployment after rotation, or have
 the app read the secret at runtime.
 
-Also deferred: running `alembic upgrade head` as a one-off ECS task (the CD pipeline, PR 10),
-and the audio bucket and Cognito pool (PR 11, placeholders in `variables.tf` today).
+Also deferred: running `alembic upgrade head` as a one-off ECS task (the CD pipeline, PR 10).
+
+## Sign-in and audio storage (PR 11)
+
+```
+phone --SRP sign-in--> Cognito user pool --access token--> phone
+phone --Bearer <access token>--> API (verifies signature against the pool's JWKS)
+phone --PUT presigned URL--> S3 audio bucket (URL signed by the API's task role)
+```
+
+The API receives `JOURNALY_COGNITO_USER_POOL_ID`, `JOURNALY_COGNITO_APP_CLIENT_ID` and
+`JOURNALY_AUDIO_BUCKET` straight from the module outputs, so there's nothing to copy by hand.
+The mobile app needs `terraform output cognito_user_pool_id cognito_app_client_id`.
+
+**Cognito.** Users sign in with their email (case-insensitive); the API keys users on the
+token's `sub`, which never changes. Password policy: 12+ characters with upper, lower, and a
+digit. The app client is *public*: no client secret, because anything inside an app binary can
+be extracted. It allows only SRP sign-in (the password never leaves the phone) and refresh
+tokens. Access tokens live 1 hour, refresh tokens 30 days, and refresh tokens can be revoked.
+`deletion_protection` defaults to on in the module; dev turns it off so `terraform destroy`
+works. Cognito's built-in email sender is capped at about 50 emails a day. Prod should use SES.
+
+**Audio bucket.**
+- *Private:* all four public-access blocks are on and ACLs are disabled (bucket owner
+  enforced). A presigned URL isn't "public access": it's a request signed with the task
+  role's credentials, so that role needs `s3:PutObject`.
+- *Encrypted:* SSE-S3 (AES256) at rest, free, and the app needs no KMS permissions. The bucket
+  policy denies any non-HTTPS request.
+- *Versioned, briefly:* an overwrite or delete keeps the old version for 7 days (an undo
+  window for bugs), then it's permanently removed. Journal audio is personal data, so a
+  deletion has to really happen within days, not "someday".
+- *Lifecycle:* abort incomplete multipart uploads after 1 day, expire old versions as above.
+  Current recordings are **never** auto-expired: they're the user's journal. Deleting audio
+  after transcription would be a product decision. Orphaned audio from deleted entries is
+  cleaned up by the account/entry deletion work, not by a lifecycle rule (S3 can't know an
+  object is orphaned).
+- *CORS:* `PUT` only, from `audio_cors_allowed_origins` (default: the Expo web dev server
+  `http://localhost:8081`). Native iOS/Android uploads don't send an `Origin`, so CORS doesn't
+  apply to them.
+- *Task role policy:* `PutObject`/`GetObject`/`DeleteObject` on `audio/*` only (the key layout
+  is `audio/<user_id>/<entry_id>.<ext>`), plus `ListBucket` on the bucket. Without
+  `ListBucket`, S3 answers a HEAD for a missing key with 403 instead of 404, and the app
+  relies on the 404 to mean "not uploaded yet".
 
 Optional overrides go in `terraform.tfvars` (copy from `terraform.tfvars.example`).
 
@@ -165,6 +209,8 @@ Optional overrides go in `terraform.tfvars` (copy from `terraform.tfvars.example
 | RDS-managed secret in Secrets Manager | ~$0.40 |
 | ALB ($0.0225/h + LCUs) + its 2 public IPv4s | ~$17 + ~$7 |
 | ECS cluster, log group (14-day retention, small volume) | ~free |
+| Cognito user pool (free up to 10,000 monthly active users) | free |
+| Audio bucket ($0.023/GB-month; ~5 MB per 10-minute entry) | ~$0.01–$1 |
 | **Total with `api_desired_count = 0`** | **~$40/month** |
 | Each running API task (0.25 vCPU / 0.5 GB x86, 24/7) + its public IP | +~$9 + ~$3.60 |
 | NAT gateway, if `enable_nat_gateway = true` | +~$32 plus $0.045/GB processed |
