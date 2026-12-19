@@ -2,9 +2,12 @@
 # region             = "us-east-1"
 # enable_nat_gateway = true
 
-# Run the API once an image is pushed and PR 11's bucket/Cognito values exist:
+# Run the API once an image is pushed and the app can build its database URL:
 # api_image_tag     = "<git-sha>"
 # api_desired_count = 1
+
+# Web origins allowed to PUT audio (native apps don't need CORS):
+# audio_cors_allowed_origins = ["http://localhost:8081"]
 
 # HTTPS: requires a Route 53 hosted zone you own.
 # domain_name     = "api.example.com"
