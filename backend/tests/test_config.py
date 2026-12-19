@@ -1,4 +1,6 @@
 import pytest
+from pydantic import ValidationError
+from sqlalchemy.engine import make_url
 
 from app.core.config import AuthMode, Environment, Settings
 
@@ -12,6 +14,10 @@ def _cognito_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JOURNALY_AUDIO_BUCKET", "journaly-audio-test")
     monkeypatch.delenv("JOURNALY_S3_ENDPOINT_URL", raising=False)
     monkeypatch.delenv("JOURNALY_SQS_ENDPOINT_URL", raising=False)
+    monkeypatch.delenv("JOURNALY_DATABASE_URL", raising=False)
+    for name in DB_PARTS_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("JOURNALY_DB_PORT", raising=False)
 
 
 def test_settings_read_prefixed_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -50,6 +56,125 @@ def test_deployed_environment_accepts_explicit_database_url(
     monkeypatch.setenv("JOURNALY_DATABASE_URL", "postgresql+asyncpg://app:secret@rds:5432/journaly")
 
     assert Settings(_env_file=None).environment == Environment.PROD
+
+
+# ---------------------------------------------------------------- database URL from parts
+
+# Shaped like an RDS-generated password: every character that has a meaning inside a URL.
+TRICKY_PASSWORD = "p@ss/w:rd%2F#?&=x"
+DB_PARTS_ENV = {
+    "JOURNALY_DB_HOST": "journaly-dev.abc123.us-east-1.rds.amazonaws.com",
+    "JOURNALY_DB_NAME": "journaly",
+    "JOURNALY_DB_USER": "journaly_admin",
+    "JOURNALY_DB_PASSWORD": TRICKY_PASSWORD,
+}
+
+
+def assert_password_hidden(error: ValidationError) -> None:
+    # str(error) is what a crashed startup prints to the logs. Pydantic would add the inputs
+    # as "input_value=..." (only cut short by length, so a password can still slip through);
+    # hide_input_in_errors drops them entirely.
+    assert TRICKY_PASSWORD not in str(error)
+    assert "input_value" not in str(error)
+
+
+def set_db_parts(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
+    for name, value in (DB_PARTS_ENV | overrides).items():
+        monkeypatch.setenv(name, value)
+
+
+def test_database_url_is_built_from_parts(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_db_parts(monkeypatch)
+    monkeypatch.setenv("JOURNALY_DB_PORT", "6543")
+
+    url = make_url(Settings(_env_file=None).database_url)
+
+    assert url.drivername == "postgresql+asyncpg"
+    assert url.host == DB_PARTS_ENV["JOURNALY_DB_HOST"]
+    assert url.port == 6543
+    assert url.database == "journaly"
+    assert url.username == "journaly_admin"
+    # Parsing the URL back yields the exact password: the special characters were escaped.
+    assert url.password == TRICKY_PASSWORD
+    # Local Postgres in Docker has no TLS, so TLS is only requested when deployed.
+    assert "ssl" not in url.query
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+def test_deployed_url_from_parts_requires_tls(
+    monkeypatch: pytest.MonkeyPatch, environment: str
+) -> None:
+    # Also proves the deployed-env guard accepts a URL assembled from parts.
+    monkeypatch.setenv("JOURNALY_ENVIRONMENT", environment)
+    set_db_parts(monkeypatch)
+
+    url = make_url(Settings(_env_file=None).database_url)
+
+    assert url.port == 5432
+    assert url.password == TRICKY_PASSWORD
+    assert url.query["ssl"] == "require"
+
+
+def test_explicit_database_url_wins_over_parts(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_db_parts(monkeypatch)
+    monkeypatch.setenv("JOURNALY_DATABASE_URL", DEPLOYED_DB)
+
+    assert Settings(_env_file=None).database_url == DEPLOYED_DB
+
+
+@pytest.mark.parametrize("missing", list(DB_PARTS_ENV))
+def test_partial_database_parts_are_rejected(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
+    set_db_parts(monkeypatch)
+    monkeypatch.delenv(missing)
+
+    with pytest.raises(ValidationError, match=f"missing: {missing}") as exc_info:
+        Settings(_env_file=None)
+
+    assert_password_hidden(exc_info.value)
+
+
+def test_empty_password_counts_as_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ECS would inject "" if the secret had no password key; treat that as missing too.
+    set_db_parts(monkeypatch, JOURNALY_DB_PASSWORD="")
+
+    with pytest.raises(ValidationError, match="missing: JOURNALY_DB_PASSWORD"):
+        Settings(_env_file=None)
+
+
+def test_db_password_never_shows_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_db_parts(monkeypatch)
+
+    settings = Settings(_env_file=None)
+
+    assert TRICKY_PASSWORD not in repr(settings)
+    assert TRICKY_PASSWORD not in str(settings)
+    assert settings.db_password is not None
+    assert settings.db_password.get_secret_value() == TRICKY_PASSWORD
+
+
+def test_password_not_echoed_when_another_setting_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A failing model validator makes pydantic echo ALL inputs, password included, unless
+    # hide_input_in_errors is on. Fake auth in dev is one such failure.
+    set_db_parts(monkeypatch)
+    monkeypatch.setenv("JOURNALY_ENVIRONMENT", "dev")
+    monkeypatch.setenv("JOURNALY_AUTH_MODE", "fake")
+
+    with pytest.raises(ValidationError, match="fake is not allowed") as exc_info:
+        Settings(_env_file=None)
+
+    assert_password_hidden(exc_info.value)
+
+
+@pytest.mark.parametrize("environment", ["dev", "prod"])
+def test_deployed_environments_refuse_local_default_without_parts(
+    monkeypatch: pytest.MonkeyPatch, environment: str
+) -> None:
+    monkeypatch.setenv("JOURNALY_ENVIRONMENT", environment)
+
+    with pytest.raises(ValidationError, match="or JOURNALY_DB_HOST"):
+        Settings(_env_file=None)
 
 
 def test_pool_size_must_be_positive(monkeypatch: pytest.MonkeyPatch) -> None:

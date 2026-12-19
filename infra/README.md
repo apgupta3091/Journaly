@@ -82,7 +82,7 @@ terraform output              # vpc_id, subnet ids, ecr_repository_url, api_url,
 The first apply takes ~10 minutes, mostly RDS. `api_desired_count` defaults to `0`, so no
 task runs yet: there's no image in ECR and the app can't start until the pieces below exist.
 
-## 4. Run the API (after PR 11 and the DATABASE_URL follow-up)
+## 4. Run the API (after PR 11)
 
 ```bash
 # push an image (PR 10 automates this, tagged with the git SHA)
@@ -127,25 +127,27 @@ ALB serves plain HTTP. That's enough for a first apply and a `/health` check, bu
 real tokens or audio over it. With `domain_name` + `route53_zone_id` set, Terraform creates
 the cert, validates it, points `domain_name` at the ALB, and redirects HTTP to HTTPS.
 
-### TODO for a later backend PR: assembling the database URL
+### How the app gets its database URL (PR 9b)
 
-The app reads one `JOURNALY_DATABASE_URL` and refuses to start in dev without it. RDS gives
-us the parts instead, so the task receives:
+RDS gives us the connection as parts, not one URL, so the task receives:
 
 | Env var | Source |
 | --- | --- |
 | `JOURNALY_DB_HOST`, `JOURNALY_DB_PORT`, `JOURNALY_DB_NAME` | plain env (Terraform outputs) |
 | `JOURNALY_DB_USER`, `JOURNALY_DB_PASSWORD` | Secrets Manager, JSON keys of the RDS secret |
 
-The backend follow-up should build the URL in `Settings` when those are set, using
-SQLAlchemy's `URL.create(...)`. It escapes special characters in the generated password.
-Gluing it together in a shell `CMD` would break on characters like `:`, `#` or `%`.
-Two more things for that PR:
-- Require TLS to RDS (`ssl="require"` for asyncpg, or verify-full with the RDS CA bundle).
-  Postgres 17 on RDS already rejects non-TLS connections (`rds.force_ssl = 1`).
-- RDS rotates the managed password every 7 days. Running tasks keep the old value in their
-  env until they restart. Either force a new ECS deployment after rotation, or have the app
-  read the secret at runtime.
+`Settings` (`backend/app/core/config.py`) builds `database_url` from them with SQLAlchemy's
+`URL.create(...)`, which escapes special characters in the generated password. Gluing it
+together in a shell `CMD` would break on characters like `:`, `#` or `%`. An explicit
+`JOURNALY_DATABASE_URL` still wins, and a partial set of parts fails startup.
+
+In dev/prod the built URL carries `ssl=require`, so asyncpg encrypts the connection
+(Postgres 17 on RDS rejects non-TLS connections anyway: `rds.force_ssl = 1`). It doesn't
+verify the server certificate yet; verify-full needs the RDS CA bundle in the image.
+
+Still open: RDS rotates the managed password every 7 days. Running tasks keep the old value
+in their env until they restart. Either force a new ECS deployment after rotation, or have
+the app read the secret at runtime.
 
 Also deferred: running `alembic upgrade head` as a one-off ECS task (the CD pipeline, PR 10),
 and the audio bucket and Cognito pool (PR 11, placeholders in `variables.tf` today).
